@@ -1,10 +1,10 @@
-<div align="center">
+﻿<div align="center">
 
 <img src="assets/logo.svg" alt="llm-adb logo" width="160" height="160">
 
 # llm-adb
 
-**Token-efficient ADB wrapper for LLM agents.**
+**Token-efficient ADB wrapper for LLM agents - built for near-humanless app development and the "Phone-as-the-API" era.**
 
 <p>
   <img alt="Python 3.9+" src="https://img.shields.io/badge/python-3.9%2B-FF8FF5?style=flat-square&labelColor=0f1620&logo=python&logoColor=white">
@@ -18,6 +18,7 @@
 
 <p>
   <a href="#why-llm-adb">Why</a> &nbsp;·&nbsp;
+  <a href="#what-you-can-do-with-llm-adb">Use cases</a> &nbsp;·&nbsp;
   <a href="#performance--benchmark-results">Benchmarks</a> &nbsp;·&nbsp;
   <a href="#installation">Install</a> &nbsp;·&nbsp;
   <a href="#quick-start-for-llm-agents">Quick start</a> &nbsp;·&nbsp;
@@ -38,7 +39,7 @@ Any subcommand not owned by `llm-adb` passes through transparently to `adb` (`ll
 | | Raw `adb` | `llm-adb` |
 |---|---|---|
 | **Reading the screen** | 15,000–50,000 byte XML dump | 15–40 line indexed tree (~100–250 tokens) |
-| **Custom views, WebViews, games** | Guessing coordinates from full-resolution screenshots | Downscaled screenshot with a 100px device-coordinate grid + optional `--ocr` text extraction |
+| **Custom views, Flutter, WebViews, games** | Guessing coordinates from full-resolution screenshots | Downscaled 100px grid + `--ocr` text coordinates + `CustomPaint`/`ExcludeSemantics` warnings |
 | **Animations and overlays** | Dump hangs or fails; overlays missing | Fails fast, surfaces `! overlay` warnings, supports `screen --ocr` fallback |
 | **Actions** | `input tap` returns nothing; extra turns to re-dump | Every action (tap, multi-tap `--count`, hold, swipe, type) returns the settled UI |
 | **Everything else** | `adb` | Transparent passthrough to `adb` |
@@ -55,12 +56,20 @@ When controlling an Android device with raw `adb`, LLM agents waste 30–60% of 
 
 ---
 
-## How `llm-adb` Accelerates App Development & QA
+## What You Can Do With `llm-adb`
 
-`llm-adb` turns any tool-using LLM (Claude Code, Codex, Antigravity CLI, Cursor, Windsurf / Devin, or local coding agents) into an autonomous Android QA and debugging engineer:
+`llm-adb` turns any tool-using LLM (Claude Code, Codex, Antigravity CLI, Cursor, or tiny local models down to 1.7B) into an autonomous Android operator - unlocking two workflows that used to require brittle scripts or a human tapping the glass:
 
-1. **Automated UI & Feature Verification:**
-   After building and installing an APK (`llmadb install -r app-debug.apk`), an agent can launch the app (`llmadb launch com.example.app`), navigate onboarding flows (`llmadb tap --text "Get Started"`), fill forms (`llmadb type "user@example.com" --clear --enter`), and test long-press context menus (`llmadb tap --text "Item" --hold`).
+### Near-Humanless App Development (Native, Compose, & Flutter)
+Give your coding agent a phone or emulator and let it close the entire build-test-fix loop on its own. Instead of stopping after `gradle assembleDebug` and asking you to test it, the agent installs the APK, launches the app, walks every screen, verifies state and layout changes, catches crashes in logcat, patches the bug, rebuilds, and re-tests - **including full Flutter support** (`Semantics(identifier:)`, `TextField` hints, `CustomPaint` / `ExcludeSemantics` region detection, and live animated screens via `--ocr`).
+
+### The "Phone-as-the-API" Era
+Have an old Android phone sitting in a drawer? Plug it in over USB (even an **Android 7** device works out of the box) and turn it into a real-device API gateway for your AI agent. No developer APIs, no brittle browser scraping, no OAuth hoops - your agent drives the actual apps directly to publish social media posts, triage email and messages, automate closed-ecosystem tools, or even play mobile games using the 100px coordinate grid and `--ocr`.
+
+### Built for Autonomous Engineering & QA
+
+1. **End-to-End UI & Feature Verification:**
+   After building and installing an APK (`llmadb install -r app-debug.apk`), an agent launches the app (`llmadb launch com.example.app`), navigates onboarding flows (`llmadb tap --text "Get Started"`), fills and clears forms (`llmadb type "user@example.com" --clear --enter`), triggers rapid multi-taps (`llmadb tap --text "Build number" --count 8`), and tests long-press context menus (`llmadb tap --text "Item" --hold`).
 2. **Deterministic Crash Reproduction & Log Triage:**
    Instead of sifting through thousands of noisy system logcat lines, agents run a tight reproduction loop:
    ```bash
@@ -74,7 +83,7 @@ When controlling an Android device with raw `adb`, LLM agents waste 30–60% of 
 4. **Device Environment & Connectivity Auditing:**
    With `llmadb status` and `llmadb hardware`, agents instantly verify battery levels, Wi-Fi/Cellular connectivity, Bluetooth/NFC/Airplane states, DPI scaling, available RAM/storage, and SELinux/root status before running integration tests.
 5. **Cross-Generation Compatibility (Android 7 to Android 17):**
-   Tested across legacy OEM skins (Samsung Experience / Grace UX (Android 7.0), modern OEM skins (OnePlus OxygenOS 16 / Android 16), and stock AOSP (Google Pixel / Android 17), automatically handling edge-to-edge bottom navigation insets and OEM-specific window dumps.
+   Battle-tested across legacy hardware (Samsung Galaxy Note5 on Android 7.0 with display scaling overrides), modern OEM skins (OnePlus OxygenOS 16 / Android 16), and stock AOSP (Google Pixel / Android 17) - covering Native Views, Jetpack Compose, and Flutter apps alike.
 
 ---
 
