@@ -1,11 +1,11 @@
 """Handler for 'devices' command."""
 
-import sys
 from typing import List, Optional
 
 from llmadb.adb import Adb
 from llmadb.device import list_devices
-from llmadb.errors import E_NO_DEVICE, EXIT_DEVICE_SELECTION, LlmadbError
+from llmadb.errors import E_NO_DEVICE, E_USAGE, EXIT_DEVICE_SELECTION, EXIT_USAGE, LlmadbError
+from llmadb.output import emit_lines
 
 
 def run_devices(
@@ -14,6 +14,14 @@ def run_devices(
     max_lines: Optional[int] = None,
 ) -> int:
     """List connected devices in TSV format."""
+    if args:
+        raise LlmadbError(
+            code=E_USAGE,
+            message=f"unknown devices option '{args[0]}'",
+            hint="usage: llmadb devices",
+            exit_code=EXIT_USAGE,
+        )
+
     devices = list_devices(adb)
     if not devices:
         raise LlmadbError(
@@ -24,14 +32,6 @@ def run_devices(
         )
 
     lines = [dev.to_tsv() for dev in devices]
-    if max_lines is not None and max_lines >= 0 and len(lines) > max_lines:
-        truncated = len(lines) - max_lines
-        for line in lines[:max_lines]:
-            sys.stdout.write(line + "\n")
-        sys.stdout.write(f"[truncated: {truncated} more lines]\n")
-    else:
-        for line in lines:
-            sys.stdout.write(line + "\n")
-    sys.stdout.flush()
+    emit_lines(lines, max_lines=max_lines)
     return 0
 

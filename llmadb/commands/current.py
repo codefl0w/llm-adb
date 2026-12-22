@@ -6,9 +6,10 @@ from typing import List, Optional
 
 from llmadb.adb import Adb
 from llmadb.device import resolve_device
+from llmadb.errors import E_USAGE, EXIT_USAGE, LlmadbError
 from llmadb.shellbatch import run_batch
 
-COMPONENT_RE = re.compile(r"([a-zA-Z0-9_.]+/[a-zA-Z0-9_.]+)")
+COMPONENT_RE = re.compile(r"([a-zA-Z0-9_.]+/[a-zA-Z0-9_.$]+)")
 ROTATION_RE = re.compile(r"(?:mCurrentRotation|mRotation|orientation|rot)=(?:ROTATION_)?(\d+)")
 
 
@@ -98,6 +99,13 @@ def run_current(
     max_lines: Optional[int] = None,
 ) -> int:
     """Execute 'current' command."""
+    if args:
+        raise LlmadbError(
+            code=E_USAGE,
+            message=f"unknown current option '{args[0]}'",
+            hint="usage: llmadb current",
+            exit_code=EXIT_USAGE,
+        )
     target_serial = resolve_device(adb, explicit_serial=serial)
     state = get_current_state(adb, serial=target_serial)
     sys.stdout.write(state + "\n")

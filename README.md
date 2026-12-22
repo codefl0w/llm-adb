@@ -1,4 +1,4 @@
-﻿<div align="center">
+<div align="center">
 
 <img src="assets/logo.svg" alt="llm-adb logo" width="160" height="160">
 
@@ -40,8 +40,9 @@ Any subcommand not owned by `llm-adb` passes through transparently to `adb` (`ll
 |---|---|---|
 | **Reading the screen** | 15,000–50,000 byte XML dump | 15–40 line indexed tree (~100–250 tokens) |
 | **Custom views, Flutter, WebViews, games** | Guessing coordinates from full-resolution screenshots | Downscaled 100px grid + `--ocr` text coordinates + `CustomPaint`/`ExcludeSemantics` warnings |
-| **Animations and overlays** | Dump hangs or fails; overlays missing | Fails fast, surfaces `! overlay` warnings, supports `screen --ocr` fallback |
-| **Actions** | `input tap` returns nothing; extra turns to re-dump | Every action (tap, multi-tap `--count`, hold, swipe, type) returns the settled UI |
+| **Animations, overlays, toasts, OTPs** | Dump hangs; overlays & toasts missed; drag shade for OTPs | Fails fast, surfaces `! overlay` & `! toast`, reads active alerts via `llmadb notifications` |
+| **Actions & Unicode input** | `input tap` returns nothing; ASCII-only `input text`; 6-turn scroll loops | Settled UI on every action, 1-call `scroll-to` & `slide`, full UTF-8/emoji auto-paste & `clipboard` |
+| **24/7 device & app control** | Manual `keyevent`, `force-stop`, fragile `am start` quoting | `wake` / `unlock [PIN] --stay-awake`, `launch --stop`, shell-safe `open <url\|uri>` |
 | **Everything else** | `adb` | Transparent passthrough to `adb` |
 
 ---
@@ -64,7 +65,7 @@ When controlling an Android device with raw `adb`, LLM agents waste 30–60% of 
 Give your coding agent a phone or emulator and let it close the entire build-test-fix loop on its own. Instead of stopping after `gradle assembleDebug` and asking you to test it, the agent installs the APK, launches the app, walks every screen, verifies state and layout changes, catches crashes in logcat, patches the bug, rebuilds, and re-tests - **including full Flutter support** (`Semantics(identifier:)`, `TextField` hints, `CustomPaint` / `ExcludeSemantics` region detection, and live animated screens via `--ocr`).
 
 ### The "Phone-as-the-API" Era
-Have an old Android phone sitting in a drawer? Plug it in over USB (even an **Android 7** device works out of the box) and turn it into a real-device API gateway for your AI agent. No developer APIs, no brittle browser scraping, no OAuth hoops - your agent drives the actual apps directly to publish social media posts, triage email and messages, automate closed-ecosystem tools, or even play mobile games using the 100px coordinate grid and `--ocr`.
+Have an old Android phone sitting in a drawer? Plug it in over USB (even an **Android 7** device works out of the box) and turn it into a real-device API gateway for your AI agent. Wake and unlock it unattended (`llmadb unlock 1234 --stay-awake`), pull 2FA/OTP codes or incoming alerts in one call without opening the shade (`llmadb notifications`), post full Unicode/emoji/multi-paragraph content (`llmadb type` / `llmadb clipboard`), trigger deep links and OAuth callbacks (`llmadb open`), or even play mobile games using the 100px coordinate grid and `--ocr` - no developer APIs, no brittle browser scraping, no OAuth hoops.
 
 ### Built for Autonomous Engineering & QA
 
@@ -140,7 +141,7 @@ pipx install llm-adb
 
 ### Standalone Binaries
 
-Prebuilt standalone executables (`llmadb`) for Windows (`x86_64`, `arm64`), Linux (`x86_64`, `arm64`), and macOS (`arm64`, `x86_64`) are available on the [Releases](https://github.com/codefl0w/llm-adb/releases) page - no Python runtime required.
+Prebuilt standalone executables (`llmadb`) for Windows (`x86_64`, `arm64`), Linux (`x86_64`, `arm64`), and macOS (`arm64`, `x86_64`) are available on the [Releases](https://github.com/codefl0w/llm-adb/releases) page - no Python runtime required. *(Note: standalone binaries exclude optional OCR weights to stay lightweight; install from PyPI via `pip install "llm-adb[ocr]"` for `llmadb screen --ocr`.)*
 
 ### From Source
 
@@ -172,39 +173,36 @@ llmadb --help-llm
 ### Typical Agent Workflow
 
 ```bash
-# 1. Inspect connected device and status
+# 1. Wake/unlock a drawer phone and inspect device state
+llmadb unlock 1234 --stay-awake             # Wake screen, dismiss keyguard/PIN, keep awake
 llmadb devices
-llmadb hardware
 llmadb status
 
-# 2. Dump compact UI hierarchy
+# 2. Launch or cold-restart an app, or open a URL / deep link
+llmadb launch --stop com.example.app        # Force-stop + fresh launch in 1 call
+llmadb open "https://example.com/?a=1&b=2"  # Shell-safe ACTION_VIEW opener
+
+# 3. Dump compact UI hierarchy & scroll straight to targets
 llmadb ui
-# Output:
-# screen 1080x2400 app=com.google.android.apps.nexuslauncher rot=0 snap=1
-# 1 text "Search" id=search_box @540,2180
-# 2 text "YouTube" @200,1450
-# 3 text "Chrome" @540,1450
+llmadb scroll-to --text "About phone"       # Collapses multi-turn swipe loops into 1 call
 
-# 3. Tap, multi-tap, or long-press by element index, text, resource-id, or coordinates
-llmadb tap 3                                # Tap element #3 (Chrome) and print settled UI
+# 4. Tap, multi-tap, hold, or slide exact percentages
+llmadb tap 3                                # Tap element #3 and print settled UI (+ active toasts)
 llmadb tap --text "Build number" --count 8  # Rapidly tap 8 times (default 100ms interval)
-llmadb tap --text "YouTube" --hold          # Long-press YouTube (default 500ms) to open shortcut menu
-llmadb tap --text "YouTube" --hold 1000     # Long-press YouTube for 1000ms
+llmadb tap --text "YouTube" --hold 1000     # Long-press for 1000ms
+llmadb slide --text "Media volume" 75%      # Drag SeekBar/Slider to exact track percentage
 
-# 4. Type into focused input field
-llmadb type "https://example.com" --clear --enter
+# 5. Type ASCII, Unicode/emoji, or multi-paragraph text
+llmadb type "Merhaba dünya 🚀" --clear --enter
+llmadb clipboard get                        # Read full UTF-8 device clipboard
 
-# 5. Capture screenshot with 100px device coordinate grid or OCR (for WebViews/Canvas/busy screens)
+# 6. Read OTP/2FA notifications without pulling down the shade
+llmadb notifications --json
+
+# 7. Capture screenshot with 100px device coordinate grid or OCR (for WebViews/Canvas/busy screens)
 llmadb screen
 llmadb screen --ocr                         # Extract visual text coordinates for text-only models
 llmadb screen -o ./screenshots              # Save screenshot to custom file or directory
-
-# 6. Toggle or set screen rotation
-llmadb rotate                               # Toggle between portrait (0) and landscape (1)
-llmadb rotate portrait                      # Explicitly lock portrait
-
-# 7. Clean up cached screenshots and snapshots
-llmadb clear-cache
 ```
 
 ---
@@ -220,7 +218,7 @@ llmadb -- <adb-command> [args...]
 - `--timeout SECONDS`: Command execution timeout in seconds.
 - `--max-lines N`: Truncate stdout to `N` lines (appends `[truncated: M more lines]`).
 - `--help-llm`: Print compact rules and command cheat-sheet for LLM context windows.
-- `-h, --help`: Show CLI help.
+- `-h, --help`: Show CLI help (also supported per subcommand: `llmadb <command> --help`).
 - `-v, --version`: Show version.
 
 ---
@@ -235,10 +233,12 @@ Single-call batched hardware specification report: manufacturer, model, Android 
 
 #### `llmadb status [--json]`
 Single-call device connectivity and power status report:
-- `battery`: percentage and charging state (e.g. `85% (charging, ac)`)
+- `battery`: percentage and charging state (e.g. `85% (charging)`)
 - `wifi`: enabled/connected state and SSID
-- `cellular`: SIM/radio state and network operator
-- `bluetooth`, `nfc`, `airplane_mode`: `on` / `off`
+- `cellular`: mobile data enabled and connection state
+- `bluetooth`: `on` / `off` (and connected status)
+- `nfc`: `on` / `off` / `unsupported`
+- `airplane_mode`: `on` / `off`
 
 #### `llmadb current`
 Report foreground package/activity, display rotation (`0`–`3`), and software keyboard state (`visible` or `hidden`):
@@ -246,25 +246,30 @@ Report foreground package/activity, display rotation (`0`–`3`), and software k
 com.android.chrome/com.google.android.apps.chrome.Main rot=0 keyboard=hidden
 ```
 
-#### `llmadb rotate [0|1|portrait|landscape|auto]`
-Control screen orientation and return the current rotation state (`rotation: 0 (portrait)` or `rotation: 1 (landscape)`):
+#### `llmadb rotate [0|1|2|3|portrait|landscape|reverse-portrait|reverse-landscape|auto|off]`
+Control screen orientation and return the current rotation state (e.g. `rot=0 (portrait) auto_rotate=off`):
 - `llmadb rotate` (no args): Check current rotation and toggle to the opposite orientation (`0 <-> 1`), disabling `accelerometer_rotation`.
-- `llmadb rotate 0` / `llmadb rotate portrait`: Lock to portrait (`user_rotation=0`).
-- `llmadb rotate 1` / `llmadb rotate landscape`: Lock to landscape (`user_rotation=1`).
-- `llmadb rotate auto`: Re-enable sensor auto-rotation (`accelerometer_rotation=1`).
+- `llmadb rotate 0` / `portrait` (`1`/`landscape`, `2`/`reverse-portrait`, `3`/`reverse-landscape`): Lock orientation (`accelerometer_rotation=0`, `user_rotation=N`).
+- `llmadb rotate auto` / `on` / `off`: Enable or disable sensor auto-rotation.
+
+#### `llmadb wake [--stay-awake [on|off|usb|ac|wireless|dock]]` & `llmadb unlock [PIN] [--stay-awake ...]`
+Built for 24/7 drawer-phone ("Phone-as-the-API") setups:
+- `llmadb wake`: Send `KEYCODE_WAKEUP` (`224`), optionally configure stay-awake (`svc power stayon`), and report `wakefulness=... locked=... stay_awake=...`.
+- `llmadb unlock [PIN]`: Wake the display, dismiss the keyguard (`wm dismiss-keyguard` with swipe-up fallback), optionally enter an ASCII PIN/password + `ENTER`, and fail cleanly with `E_DEVICE_STATE` (exit `4`) if the device remains locked.
 
 #### `llmadb clear-cache [--all]`
-Delete cached screenshots (`screens/*.png`), UI snapshots (`snap.json`), and logcat marks stored in the host user cache directory (`~/.cache/llmadb` or `%LOCALAPPDATA%\llmadb\Cache`). By default clears the active device's cache; pass `--all` to purge all device caches.
+Delete cached screenshots (`screens/*.png`) stored in the host user cache directory (`~/.cache/llmadb` or `%LOCALAPPDATA%\llmadb`). Pass `--all` to also remove cached UI snapshots (`snap.json`) and logcat marks (preserving monotonic `last_snap_id`). Respects `-s SERIAL` / `LLMADB_SERIAL` / `ANDROID_SERIAL`; when no serial is specified, cleans across all cached devices.
 
 ---
 
 ### Perception (`ui` & `screen`)
 
 #### `llmadb ui [--full] [--bounds] [--compressed] [--raw]`
-Dump and reduce the current accessibility hierarchy into indexed interactive/labeled elements:
+Dump and reduce the current accessibility hierarchy into indexed interactive/labeled elements, along with active overlay, WebView, canvas, and toast warnings (`! toast "..." (pkg=...)`):
 ```text
 screen 1080x2400 app=com.android.settings rot=0 snap=4
 ! overlay window="NotificationShade" bounds=[42,96][1038,348] @540,222
+! toast "You are now 3 steps away from being a developer." (pkg=com.android.settings)
 1 text "Network & internet" @412,560
 2 switch "Wi-Fi" id=switchWidget [checked] @948,560
 ```
@@ -285,11 +290,26 @@ Capture a downscaled screenshot with a **100px device-coordinate grid** by defau
 - `--raw`: Save downscaled screenshot without any annotations or UI dump.
 - `--no-ui`: Skip refreshing the UI snapshot before annotating or running `--ocr`.
 
+#### `llmadb notifications [--pkg P] [--json] [--full]`
+Read active notification titles, text, bigText, actions, and flags directly from `NotificationManager` without dragging down the notification shade - ideal for OTP/2FA codes, incoming mail, and DMs:
+```text
+1 [com.android.shell] "OTP Verification" - "Your code is 847291."
+2 [com.android.systemui] "Virtual SD card" - "For storing photos, videos, music and more" [ongoing actions=Explore,Eject]
+```
+- `--pkg P`: Filter notifications by package name (case-insensitive substring).
+- `--json`: Output structured JSON array with `pkg`, `id`, `tag`, `key`, `title`, `text`, `big_text`, `sub_text`, `category`, `ongoing`, `post_time_ms`, and `actions`.
+- `--full`: Do not truncate long notification titles or bodies.
+
+#### `llmadb clipboard [get|set "<text>"]`
+Read or write full UTF-8 device clipboard text (including emoji, non-Latin scripts, and multi-paragraph strings) via a zero-install on-device `app_process` helper (with `cmd clipboard` fallback):
+- `llmadb clipboard` / `llmadb clipboard get`: Print current plain-text clipboard content.
+- `llmadb clipboard set [--] "<text>"`: Write UTF-8 text to the device clipboard.
+
 ---
 
-### Interaction (`tap`, `type`, `swipe`, `key`, `wait-for`)
+### Interaction (`tap`, `type`, `swipe`, `slide`, `scroll-to`, `key`, `wait-for`)
 
-All interaction commands wait for the UI to settle after execution and print the updated `ui` output automatically (pass `--no-ui` to suppress, or `--diff` to print only `+` added and `-` removed elements).
+All interaction commands wait for the UI to settle after execution and print the updated `ui` output (including active `! toast "..."` warnings) automatically (pass `--no-ui` to suppress, or `--diff` to print only `+` added and `-` removed elements).
 
 #### `llmadb tap <target> [--count N] [--interval MS] [--hold [TIME]] [--snap N] [--diff] [--no-ui] [--wait-settle]`
 Tap, multi-tap, or long-press a target element:
@@ -301,18 +321,25 @@ Tap, multi-tap, or long-press a target element:
 - `--interval MS`: Delay in milliseconds between multi-taps when `--count N` is used (default: `100` ms).
 - `--hold [TIME]`: Perform a long-press at the target coordinates (`input swipe x y x y <ms>`). `TIME` is optional and specified in milliseconds (defaults to `500` ms when omitted).
 - `--snap N`: Guard against stale state by failing if the cached snapshot ID is not `N`.
-- `--wait-settle`: Poll up to 3s for animations to finish before resolving `--text` or `--id`.
+- `--wait-settle`: Poll up to 2s after tapping (configurable via `--settle-timeout`) until consecutive UI dumps stabilize.
 
-#### `llmadb type "<text>" [--clear] [--enter] [--diff] [--no-ui]`
-Type ASCII text into the focused input field with automatic shell/metacharacter escaping:
-- `--clear`: Select all (`CTRL+A`) and delete existing text in the focused field before typing.
+#### `llmadb type [--] "<text>" [--clear] [--enter] [--paste] [--diff] [--no-ui]`
+Enter text into the focused input field (use `--` before text starting with `-`, e.g. `llmadb type -- "-50%"`). Pure single-line ASCII uses fast `input text` escaping; non-ASCII (`çğıöşü`, emoji, CJK), multi-line text, or `--paste` automatically write the text to the device clipboard and paste cleanly across Native `EditText`, Jetpack Compose, WebView, and Flutter `TextField`:
+- `--clear`: Move cursor to end and delete existing text in the focused field before typing.
 - `--enter`: Send `KEYCODE_ENTER` (`66`) after typing.
+- `--paste`: Force clipboard paste even for plain ASCII text.
 
 #### `llmadb swipe <up|down|left|right|x1,y1 x2,y2> [--dist F] [--dur MS] [--diff] [--no-ui]`
 Perform a directional or coordinate swipe gesture. Directional swipes automatically clamp start/end coordinates away from Android 10–17 system gesture insets.
 
+#### `llmadb slide <idx|--text X|--id Y> <0..100%> [--dur MS] [--snap N] [--diff] [--no-ui]`
+Drag a `SeekBar` or Flutter/Compose `Slider` element across its cached track bounds to an exact percentage (`0%`–`100%`) in one call - avoiding `--bounds` re-dumps and manual coordinate arithmetic. Supports horizontal and vertical sliders.
+
+#### `llmadb scroll-to <--text X|--id Y> [--dir up|down|left|right] [--max-swipes 8] [--dist F] [--dur MS] [--bounds]`
+Collapse multi-turn swipe-and-check loops into one call: checks the current screen first, then swipes in `--dir` (default: `up`) up to `--max-swipes` (default: `8`) until `--text` or `--id` appears, returning the matched UI snapshot. Automatically stops early with `E_NOT_FOUND` when consecutive snapshots have identical content hashes (end of scrollable area reached).
+
 #### `llmadb key <name|code> [--diff] [--no-ui]`
-Send a hardware or navigation keyevent (`home`, `back`, `enter`, `tab`, `menu`, `power`, `volup`, `voldown`, `recents`, `delete`, or numeric Android keycode).
+Send a hardware or navigation keyevent (`home`, `back`, `enter`, `tab`, `menu`, `power`, `volup`, `voldown`, `recents`, `delete`, `cut`, `copy`, `paste`, or numeric Android keycode).
 
 #### `llmadb wait-for <--text X|--id Y|--gone X> [--timeout S]`
 Poll the UI hierarchy every 500ms until matching text/ID appears or `--gone` text disappears (default timeout: `10s`).
@@ -327,12 +354,14 @@ List installed packages classified by partition path (default scope: `user`).
 #### `llmadb info <pkg>`
 Condensed package metadata: version name/code, `minSdk`/`targetSdk`, installer, debuggable flag, enabled state, running status with PID, main launcher component, and granted/denied runtime permissions.
 
-#### `llmadb launch <pkg>` | `llmadb stop <pkg>` | `llmadb clear <pkg>`
-Start an app's main launcher activity, force-stop a package (`am force-stop`), or wipe app data (`pm clear`).
+#### `llmadb launch [--stop] <pkg>` | `llmadb open <url|uri> [--pkg P]` | `llmadb stop <pkg>` | `llmadb clear <pkg>`
+- `llmadb launch [--stop] <pkg>`: Start an app's main launcher activity and report foreground state. Pass `--stop` to force-stop first for a single-call cold restart.
+- `llmadb open <url|uri> [--pkg P]`: Open a URL, Android App Link, or custom-scheme deep link (`am start -a android.intent.action.VIEW -d <uri>`) with shell-safe query quoting (`&`, `?`, `=`) and optional `--pkg` targeting.
+- `llmadb stop <pkg>` / `llmadb clear <pkg>`: Force-stop a package (`am force-stop`) or wipe app data (`pm clear`).
 
 #### `llmadb mark` & `llmadb log [--pkg P] [--level V|D|I|W|E|F] [-n 200] [--since-mark] [--crash] [--full]`
 - `llmadb mark`: Record the device's current timestamp in the host cache.
-- `llmadb log`: Query `logcat` with consecutive duplicate collapsing (`... x37`), PID filtering (`--pkg`), minimum severity (`--level`, default `W`), `--since-mark` filtering, and `--crash` buffer inspection.
+- `llmadb log`: Query `logcat` with consecutive duplicate collapsing (`... x37`), PID filtering (`--pkg`), minimum severity (`--level`, default `V`), `--since-mark` filtering, and `--crash` buffer inspection.
 
 ---
 
@@ -359,11 +388,11 @@ error: <CODE> <message> | hint: <recovery hint>
 |---|---|---|
 | `0` | - | Success |
 | `1` | `E_GENERIC` | Unexpected internal error |
-| `2` | `E_USAGE`, `E_UNSUPPORTED` | Invalid CLI arguments or unsupported input (e.g., non-ASCII `type`, missing `[ocr]` extras) |
+| `2` | `E_USAGE`, `E_UNSUPPORTED` | Invalid CLI arguments or unsupported device/optional feature (e.g., missing `[ocr]` extras, blocked clipboard helper, non-ASCII lockscreen PIN) |
 | `3` | `E_NO_DEVICE`, `E_MULTI_DEVICE` | No device connected, or multiple devices connected without `-s` |
-| `4` | `E_DEVICE_STATE` | Device is `unauthorized` or `offline` |
+| `4` | `E_DEVICE_STATE` | Device is `unauthorized`, `offline`, or remained locked during `unlock` |
 | `5` | `E_TIMEOUT` | Command or `wait-for` condition timed out |
-| `6` | `E_NOT_FOUND`, `E_AMBIGUOUS` | Target UI element or package not found, or multiple elements matched |
+| `6` | `E_NOT_FOUND`, `E_AMBIGUOUS` | Target UI element, `scroll-to` target, package, or `open` URI handler not found, or multiple elements matched |
 | `7` | `E_SECURE_OR_EMPTY` | `FLAG_SECURE` window or empty accessibility hierarchy |
 | `8` | `E_ADB` | Underlying `adb` binary missing or failed |
 

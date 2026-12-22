@@ -9,27 +9,49 @@ from llmadb.cache import get_next_snapshot_id, save_snapshot
 from llmadb.device import resolve_device
 from llmadb.errors import (
     E_SECURE_OR_EMPTY,
+    E_USAGE,
     EXIT_SECURE_OR_EMPTY,
+    EXIT_USAGE,
     LlmadbError,
 )
-from llmadb.uitree import Snapshot, parse_ui_tree, parse_window_state
+from llmadb.output import emit_text
+from llmadb.uitree import Snapshot, parse_toasts, parse_ui_tree, parse_window_state
+
+
+def detect_active_toasts(
+    adb: Adb,
+    serial: Optional[str] = None,
+) -> List[str]:
+    """Fast pre-dump probe (~40ms) for ephemeral LENGTH_SHORT toasts before uiautomator blocks."""
+    try:
+        cmd = (
+            "dumpsys notification --noredact 2>/dev/null "
+            "| sed -n '/Toast Queue:/,/Notification List:/p;/mToastQueue:/,/Notification List:/p' "
+            "| head -n 15"
+        )
+        res = adb.run(["shell", cmd], serial=serial, timeout=1.5)
+        return parse_toasts(res.stdout.decode("utf-8", errors="replace"))
+    except Exception:
+        return []
 
 
 def detect_window_state(
     adb: Adb,
     serial: Optional[str] = None,
 ) -> Tuple[str, int, int, List[str]]:
-    """Query WindowManager and InputDispatcher for focused package, dimensions, and overlays."""
+    """Query WindowManager, InputDispatcher, and NotificationManager for state, overlays, and toasts."""
     try:
         cmd = (
             "dumpsys window displays | grep -E 'cur=|mCurrentFocus='; "
             "dumpsys window windows | grep -E 'InputWindowHandle=|mCurrentFocus='; "
-            "dumpsys input | grep -E '^[ ]+[0-9]+: name='"
+            "dumpsys window windows | grep -A 25 -E 'Window\\{[^}]* Toast\\}' | grep -E 'Window\\{|package=|isOnScreen=|mHasSurface='; "
+            "dumpsys input | grep -E '^[ ]+[0-9]+: name='; "
+            "dumpsys notification --noredact 2>/dev/null | sed -n '/Toast Queue:/,/Notification List:/p;/mToastQueue:/,/Notification List:/p' | head -n 15"
         )
         res = adb.run(
             ["shell", cmd],
             serial=serial,
-            timeout=2.0,
+            timeout=3.0,
         )
         text = res.stdout.decode("utf-8", errors="replace")
         return parse_window_state(text)
@@ -164,12 +186,29 @@ def run_ui(
     max_lines: Optional[int] = None,
 ) -> int:
     """Handle 'ui' command."""
-    target_serial = resolve_device(adb, explicit_serial=serial)
+    full_labels = False
+    full_bounds = False
+    compressed = False
+    raw_mode = False
 
-    full_labels = "--full" in args
-    full_bounds = "--bounds" in args
-    compressed = "--compressed" in args
-    raw_mode = "--raw" in args
+    for a in args:
+        if a == "--full":
+            full_labels = True
+        elif a == "--bounds":
+            full_bounds = True
+        elif a == "--compressed":
+            compressed = True
+        elif a == "--raw":
+            raw_mode = True
+        else:
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unknown ui option '{a}'",
+                hint="usage: llmadb ui [--full] [--bounds] [--compressed] [--raw]",
+                exit_code=EXIT_USAGE,
+            )
+
+    target_serial = resolve_device(adb, explicit_serial=serial)
 
     if raw_mode:
         raw_bytes = dump_hierarchy_bytes(adb, serial=target_serial, compressed=compressed)
@@ -185,16 +224,5 @@ def run_ui(
     )
 
     output = snapshot.format_tree(full_bounds=full_bounds)
-    lines = output.splitlines()
-
-    if max_lines is not None and max_lines >= 0 and len(lines) > max_lines:
-        truncated = len(lines) - max_lines
-        for line in lines[:max_lines]:
-            sys.stdout.write(line + "\n")
-        sys.stdout.write(f"[truncated: {truncated} more lines]\n")
-    else:
-        for line in lines:
-            sys.stdout.write(line + "\n")
-
-    sys.stdout.flush()
+    emit_text(output, max_lines=max_lines)
     return 0

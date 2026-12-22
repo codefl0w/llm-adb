@@ -37,22 +37,51 @@ def test_compute_swipe_coords_invalid():
     assert exc.value.code == E_USAGE
 
 
-def test_run_type_rejects_non_ascii(monkeypatch):
+def test_run_type_unicode_and_multiline_auto_paste(monkeypatch):
+    from llmadb.commands.input import run_type
+
+    monkeypatch.setattr("llmadb.commands.input.resolve_device", lambda adb, explicit_serial=None: "dev1")
+    monkeypatch.setattr("llmadb.commands.input.load_snapshot", lambda serial: None)
+
+    pasted = []
+    monkeypatch.setattr(
+        "llmadb.commands.input.paste_text",
+        lambda adb, serial, text: pasted.append((serial, text)),
+    )
+
+    class DummyAdb:
+        def run(self, args, **kwargs):
+            raise AssertionError("input text should not be called when auto-pasting")
+
+    assert run_type(["test çğıöşü 🚀", "--no-ui"], DummyAdb()) == 0
+    assert run_type(["line 1\nline 2", "--no-ui"], DummyAdb()) == 0
+    assert run_type(["--paste", "plain ascii", "--no-ui"], DummyAdb()) == 0
+    assert pasted == [
+        ("dev1", "test çğıöşü 🚀"),
+        ("dev1", "line 1\nline 2"),
+        ("dev1", "plain ascii"),
+    ]
+
+
+def test_run_type_unicode_unsupported_when_clipboard_fails(monkeypatch):
     from llmadb.commands.input import run_type
     from llmadb.errors import E_UNSUPPORTED, EXIT_USAGE
 
     monkeypatch.setattr("llmadb.commands.input.resolve_device", lambda adb, explicit_serial=None: "dev1")
     monkeypatch.setattr("llmadb.commands.input.load_snapshot", lambda serial: None)
 
+    def fail_paste(adb, serial, text):
+        raise LlmadbError(E_UNSUPPORTED, "clipboard paste is not supported on this device", "use ASCII", EXIT_USAGE)
+
+    monkeypatch.setattr("llmadb.commands.input.paste_text", fail_paste)
+
     class DummyAdb:
-        def run(self, args, **kwargs):
-            raise AssertionError("adb.run should not be called for non-ASCII input")
+        pass
 
     with pytest.raises(LlmadbError) as exc:
         run_type(["test çğıöşü"], DummyAdb())
     assert exc.value.code == E_UNSUPPORTED
     assert exc.value.exit_code == EXIT_USAGE
-    assert "non-ASCII" in exc.value.message
 
 
 def test_run_type_clear_over_40_chars(monkeypatch):

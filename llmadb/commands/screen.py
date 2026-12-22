@@ -2,7 +2,6 @@
 
 import io
 import os
-import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -29,9 +28,17 @@ from llmadb.errors import (
     EXIT_USAGE,
     LlmadbError,
 )
+from llmadb.output import emit_lines
 from llmadb.uitree import Element, Snapshot
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+FORMAT_BY_SUFFIX = {
+    ".png": "PNG",
+    ".jpg": "JPEG",
+    ".jpeg": "JPEG",
+    ".webp": "WEBP",
+}
 
 
 def capture_screenshot_bytes(adb: Adb, serial: Optional[str] = None) -> bytes:
@@ -58,9 +65,7 @@ def run_screen(
     """Handle 'screen' capture and annotation."""
     from PIL import Image, ImageDraw
 
-    target_serial = resolve_device(adb, explicit_serial=serial)
-
-    # Parse flags
+    # Parse and validate flags before touching ADB
     no_ui = "--no-ui" in args
     raw_mode = "--raw" in args
     no_grid = "--no-grid" in args
@@ -160,6 +165,13 @@ def run_screen(
                 exit_code=EXIT_USAGE,
             )
 
+    if max_edge < 0:
+        raise LlmadbError(E_USAGE, f"invalid max-edge: {max_edge}", "max-edge must be non-negative (0 disables downscaling)", EXIT_USAGE)
+    if grid_interval is not None and grid_interval <= 0:
+        raise LlmadbError(E_USAGE, f"invalid grid interval: {grid_interval}", "grid interval must be a positive integer", EXIT_USAGE)
+    if element_idx is not None and element_idx <= 0:
+        raise LlmadbError(E_USAGE, f"invalid element index: {element_idx}", "element index must be a positive integer", EXIT_USAGE)
+
     # Fail fast before ADB screencap if --ocr is requested but OCR backend is not installed
     if ocr_mode:
         from llmadb.ocr import is_ocr_available
@@ -171,9 +183,14 @@ def run_screen(
                 exit_code=EXIT_USAGE,
             )
 
+    target_serial = resolve_device(adb, explicit_serial=serial)
+
     # Default to 100px coordinate grid unless --raw, --no-grid, or --element is used
     if grid_interval is None and not raw_mode and not no_grid and element_idx is None:
         grid_interval = 100
+
+    # Preserve prior cached snapshot before a fresh dump so --element N resolves against inspected snapshot
+    prior_snap = load_snapshot(target_serial)
 
     # 1. Capture screencap bytes
     png_bytes = capture_screenshot_bytes(adb, serial=target_serial)
@@ -199,13 +216,15 @@ def run_screen(
         )
 
     orig_w, orig_h = image.size
-    cached_snap = snapshot or load_snapshot(target_serial)
-    if cached_snap and cached_snap.screen_width > 0 and cached_snap.screen_height > 0:
-        # Guard against stale cached dimensions if orientation changed since last UI snapshot
-        if (cached_snap.screen_width > cached_snap.screen_height) != (orig_w > orig_h):
-            full_tree_w, full_tree_h = orig_w, orig_h
-        else:
-            full_tree_w, full_tree_h = cached_snap.screen_width, cached_snap.screen_height
+    cached_snap = snapshot or prior_snap
+    same_cached_orient = bool(
+        cached_snap
+        and cached_snap.screen_width > 0
+        and cached_snap.screen_height > 0
+        and (cached_snap.screen_width > cached_snap.screen_height) == (orig_w > orig_h)
+    )
+    if same_cached_orient and cached_snap is not None:
+        full_tree_w, full_tree_h = cached_snap.screen_width, cached_snap.screen_height
     else:
         full_tree_w, full_tree_h = orig_w, orig_h
     tree_w, tree_h = full_tree_w, full_tree_h
@@ -213,12 +232,21 @@ def run_screen(
     scale_screen_to_tree_y = full_tree_h / max(1, orig_h)
     crop_offset_px = (0, 0)
 
-    # Handle element crop
+    # Handle element crop (prefer prior inspected snapshot if orientation matches, else fresh snapshot)
     if element_idx is not None:
-        if not snapshot:
-            raise LlmadbError(E_NOT_FOUND, "cannot crop element without UI snapshot", "remove --no-ui", EXIT_NOT_FOUND)
-        el = next((e for e in snapshot.elements if e.idx == element_idx), None)
-        if not el:
+        prior_valid = bool(
+            prior_snap
+            and prior_snap.elements
+            and (prior_snap.screen_width > prior_snap.screen_height) == (orig_w > orig_h)
+        )
+        el = None
+        if prior_valid and prior_snap is not None:
+            el = next((e for e in prior_snap.elements if e.idx == element_idx), None)
+        if el is None and snapshot and snapshot.elements:
+            el = next((e for e in snapshot.elements if e.idx == element_idx), None)
+        if el is None:
+            if not prior_snap and not snapshot:
+                raise LlmadbError(E_NOT_FOUND, "cannot crop element without UI snapshot", "run `llmadb ui` or remove --no-ui", EXIT_NOT_FOUND)
             raise LlmadbError(E_NOT_FOUND, f"element #{element_idx} not found", "check element indices with `llmadb ui`", EXIT_NOT_FOUND)
         region = el.bounds
 
@@ -246,6 +274,12 @@ def run_screen(
         from llmadb.ocr import extract_ocr_boxes, merge_ocr_into_snapshot
         if snap_id == 0:
             snap_id = get_next_snapshot_id(target_serial)
+        fallback_rot = (
+            cached_snap.rotation
+            if (same_cached_orient and cached_snap is not None)
+            else (1 if full_tree_w > full_tree_h else 0)
+        )
+        fallback_pkg = cached_snap.app_package if cached_snap is not None else ""
         ocr_boxes = extract_ocr_boxes(image)
         snapshot, ocr_elements = merge_ocr_into_snapshot(
             snapshot=snapshot,
@@ -256,6 +290,8 @@ def run_screen(
             fallback_snap_id=snap_id,
             screen_width=full_tree_w,
             screen_height=full_tree_h,
+            fallback_rotation=fallback_rot,
+            fallback_package=fallback_pkg,
         )
         save_snapshot(target_serial, snapshot)
 
@@ -292,6 +328,8 @@ def run_screen(
             scale_x=scale_from_tree_x,
             scale_y=scale_from_tree_y,
             font=font,
+            origin_x=region[0] if region else 0,
+            origin_y=region[1] if region else 0,
         )
 
     # Save to output path or cache
@@ -301,13 +339,14 @@ def run_screen(
         if target_path.exists() and target_path.is_dir():
             target_path.mkdir(parents=True, exist_ok=True)
             out_path = target_path / f"{snap_id}.png"
-        elif target_path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+        elif target_path.suffix.lower() in FORMAT_BY_SUFFIX:
             target_path.parent.mkdir(parents=True, exist_ok=True)
             out_path = target_path
         else:
             target_path.mkdir(parents=True, exist_ok=True)
             out_path = target_path / f"{snap_id}.png"
-        image.save(out_path, format="PNG")
+        img_format = FORMAT_BY_SUFFIX.get(out_path.suffix.lower(), "PNG")
+        image.save(out_path, format=img_format)
     else:
         cache_dir = get_device_cache_dir(target_serial)
         screens_dir = cache_dir / "screens"
@@ -321,21 +360,13 @@ def run_screen(
     scale_str = f"{downscale_factor:.2f}" if downscale_factor != 1.0 else "1.0"
     region_str = f" region={region[0]},{region[1]},{region[2]},{region[3]}" if region else ""
     ocr_str = f" ocr={len(ocr_elements)}" if ocr_mode else ""
-    out_Lines: List[str] = [
+    out_lines: List[str] = [
         f"path={out_path} size={final_w}x{final_h} device={full_tree_w}x{full_tree_h}{region_str} "
         f"scale={scale_str} snap={snap_id} elements={elem_count}{ocr_str}"
     ]
     if ocr_mode:
         for el in ocr_elements:
-            out_Lines.append(el.format_row())
+            out_lines.append(el.format_row())
 
-    if max_lines is not None and max_lines >= 0 and len(out_Lines) > max_lines:
-        truncated = len(out_Lines) - max_lines
-        for line in out_Lines[:max_lines]:
-            sys.stdout.write(line + "\n")
-        sys.stdout.write(f"[truncated: {truncated} more lines]\n")
-    else:
-        for line in out_Lines:
-            sys.stdout.write(line + "\n")
-    sys.stdout.flush()
+    emit_lines(out_lines, max_lines=max_lines)
     return 0

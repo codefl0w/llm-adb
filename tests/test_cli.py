@@ -101,11 +101,37 @@ def test_main_dispatches_new_commands(monkeypatch):
     monkeypatch.setattr("llmadb.cli.run_status", lambda args, adb, serial=None, max_lines=None: (called.append("status"), 0)[1])
     monkeypatch.setattr("llmadb.cli.run_clear_cache", lambda args, adb, serial=None, max_lines=None: (called.append("clear-cache"), 0)[1])
     monkeypatch.setattr("llmadb.cli.run_hardware", lambda args, adb, serial=None, max_lines=None: (called.append(f"hardware:{','.join(args)}"), 0)[1])
+    monkeypatch.setattr("llmadb.cli.run_scroll_to", lambda args, adb, serial=None, max_lines=None: (called.append(f"scroll-to:{','.join(args)}"), 0)[1])
+    monkeypatch.setattr("llmadb.cli.run_slide", lambda args, adb, serial=None, max_lines=None: (called.append(f"slide:{','.join(args)}"), 0)[1])
+    monkeypatch.setattr("llmadb.cli.run_notifications", lambda args, adb, serial=None, max_lines=None: (called.append(f"notifications:{','.join(args)}"), 0)[1])
+    monkeypatch.setattr("llmadb.cli.run_clipboard", lambda args, adb, serial=None, max_lines=None: (called.append(f"clipboard:{','.join(args)}"), 0)[1])
+    monkeypatch.setattr("llmadb.cli.run_wake", lambda args, adb, serial=None, max_lines=None: (called.append(f"wake:{','.join(args)}"), 0)[1])
+    monkeypatch.setattr("llmadb.cli.run_unlock", lambda args, adb, serial=None, max_lines=None: (called.append(f"unlock:{','.join(args)}"), 0)[1])
+    monkeypatch.setattr("llmadb.cli.run_open", lambda args, adb, serial=None, max_lines=None: (called.append(f"open:{','.join(args)}"), 0)[1])
 
     assert main(["rotate"]) == 0
     assert main(["status"]) == 0
     assert main(["clear-cache"]) == 0
     assert main(["hardware", "--json"]) == 0
-    assert called == ["rotate", "status", "clear-cache", "hardware:--json"]
+    assert main(["scroll-to", "--text", "About"]) == 0
+    assert main(["slide", "21", "75%"]) == 0
+    assert main(["notifications", "--json"]) == 0
+    assert main(["clipboard", "get"]) == 0
+    assert main(["wake", "--stay-awake"]) == 0
+    assert main(["unlock", "1234"]) == 0
+    assert main(["open", "https://example.com"]) == 0
+    assert called == [
+        "rotate",
+        "status",
+        "clear-cache",
+        "hardware:--json",
+        "scroll-to:--text,About",
+        "slide:21,75%",
+        "notifications:--json",
+        "clipboard:get",
+        "wake:--stay-awake",
+        "unlock:1234",
+        "open:https://example.com",
+    ]
 
 

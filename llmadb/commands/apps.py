@@ -1,11 +1,11 @@
 """Handler for 'list apps' command: package listing, classification, and filtering."""
 
-import sys
 from typing import Dict, List, Optional, Set, Tuple
 
 from llmadb.adb import Adb
 from llmadb.device import resolve_device
 from llmadb.errors import E_USAGE, EXIT_USAGE, LlmadbError
+from llmadb.output import emit_text
 from llmadb.shellbatch import run_batch
 
 VALID_SCOPES = {"user", "system", "vendor", "product", "all"}
@@ -135,7 +135,7 @@ def run_list_apps(
     serial: Optional[str] = None,
     max_lines: Optional[int] = None,
 ) -> int:
-    """Handle 'list apps [user|system|vendor|all] [--grep S] [--disabled] [--enabled]'."""
+    """Handle 'list apps [user|system|vendor|product|all] [--grep S] [--disabled] [--enabled]'."""
     # Allow optional leading 'apps' subcommand token
     work_args = list(args)
     if work_args and work_args[0] == "apps":
@@ -144,7 +144,7 @@ def run_list_apps(
         raise LlmadbError(
             code=E_USAGE,
             message=f"unknown list target '{work_args[0]}'",
-            hint="usage: llmadb list apps [user|system|vendor|all] [--grep S] [--disabled] [--enabled]",
+            hint="usage: llmadb list apps [user|system|vendor|product|all] [--grep S] [--disabled] [--enabled]",
             exit_code=EXIT_USAGE,
         )
 
@@ -189,7 +189,7 @@ def run_list_apps(
             raise LlmadbError(
                 code=E_USAGE,
                 message=f"unknown option '{a}'",
-                hint="usage: llmadb list apps [user|system|vendor|all] [--grep S] [--disabled] [--enabled]",
+                hint="usage: llmadb list apps [user|system|vendor|product|all] [--grep S] [--disabled] [--enabled]",
                 exit_code=EXIT_USAGE,
             )
 
@@ -238,14 +238,5 @@ def run_list_apps(
     if not output:
         return 0
 
-    lines = output.splitlines()
-    if max_lines is not None and max_lines >= 0 and len(lines) > max_lines:
-        truncated = len(lines) - max_lines
-        for line in lines[:max_lines]:
-            sys.stdout.write(line + "\n")
-        sys.stdout.write(f"[truncated: {truncated} more lines]\n")
-    else:
-        for line in lines:
-            sys.stdout.write(line + "\n")
-    sys.stdout.flush()
+    emit_text(output, max_lines=max_lines)
     return 0

@@ -30,6 +30,8 @@ def draw_grid(
     scale_x: float,
     scale_y: float,
     font,
+    origin_x: int = 0,
+    origin_y: int = 0,
 ) -> None:
     """Draw gridlines with device-coordinate labels along all 4 edges and interior intersections."""
     if interval_device_px <= 0 or scale_x <= 0 or scale_y <= 0:
@@ -44,30 +46,39 @@ def draw_grid(
 
     small_font = get_default_font(size=11)
 
+    def _first_multiple_after(origin: int, step: int) -> int:
+        return ((origin // step) + 1) * step
+
     # Subtle midpoint sub-grid lines (e.g. every 50 device px when interval is 100)
     if interval_device_px >= 100:
         half_step = interval_device_px // 2
-        dev_x = half_step
+        dev_x = _first_multiple_after(origin_x, half_step)
         while True:
-            x = int(round(dev_x * scale_x))
+            if dev_x % interval_device_px == 0:
+                dev_x += half_step
+                continue
+            x = int(round((dev_x - origin_x) * scale_x))
             if x >= width:
                 break
             draw.line([(x, 0), (x, height)], fill=subgrid_color, width=1)
-            dev_x += interval_device_px
+            dev_x += half_step
 
-        dev_y = half_step
+        dev_y = _first_multiple_after(origin_y, half_step)
         while True:
-            y = int(round(dev_y * scale_y))
+            if dev_y % interval_device_px == 0:
+                dev_y += half_step
+                continue
+            y = int(round((dev_y - origin_y) * scale_y))
             if y >= height:
                 break
             draw.line([(0, y), (width, y)], fill=subgrid_color, width=1)
-            dev_y += interval_device_px
+            dev_y += half_step
 
     # Vertical major lines + top & bottom edge labels
     x_positions: List[Tuple[int, int]] = []
-    dev_x = interval_device_px
+    dev_x = _first_multiple_after(origin_x, interval_device_px)
     while True:
-        x = int(round(dev_x * scale_x))
+        x = int(round((dev_x - origin_x) * scale_x))
         if x >= width:
             break
         x_positions.append((dev_x, x))
@@ -85,9 +96,9 @@ def draw_grid(
 
     # Horizontal major lines + left & right edge labels
     y_positions: List[Tuple[int, int]] = []
-    dev_y = interval_device_px
+    dev_y = _first_multiple_after(origin_y, interval_device_px)
     while True:
-        y = int(round(dev_y * scale_y))
+        y = int(round((dev_y - origin_y) * scale_y))
         if y >= height:
             break
         y_positions.append((dev_y, y))

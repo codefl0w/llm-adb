@@ -1,6 +1,6 @@
 """Batch multiple adb shell commands into a single round-trip using delimiters."""
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from llmadb.adb import Adb
 

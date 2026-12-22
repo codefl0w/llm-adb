@@ -14,10 +14,13 @@ INTERACTIVE_CLASSES = {
     "RadioButton",
     "ToggleButton",
     "SeekBar",
+    "Slider",
     "Spinner",
     "TabWidget",
     "ProgressBar",
 }
+
+SLIDER_ID_SUFFIXES = (":id/slider", ":id/slider_frame", ":id/seekbar")
 
 INTERACTIVE_TYPES = {"button", "input", "switch", "check", "radio"}
 
@@ -79,8 +82,8 @@ def format_snapshot_diff(prev: Optional[Snapshot], current: Snapshot) -> str:
     if prev is None:
         return current.format_tree()
 
-    prev_map = {(el.bounds, el.label): el for el in prev.elements}
-    curr_map = {(el.bounds, el.label): el for el in current.elements}
+    prev_map = {(el.bounds, el.label, tuple(el.flags)): el for el in prev.elements}
+    curr_map = {(el.bounds, el.label, tuple(el.flags)): el for el in current.elements}
 
     removed = [el for key, el in prev_map.items() if key not in curr_map]
     added = [el for key, el in curr_map.items() if key not in prev_map]
@@ -118,6 +121,18 @@ CUR_ONLY_RE = re.compile(r"\bcur=(\d+)x(\d+)")
 BASE_ONLY_RE = re.compile(r"\bbase=(\d+)x(\d+)")
 INIT_ONLY_RE = re.compile(r"\binit=(\d+)x(\d+)")
 
+TEXT_TOAST_RE = re.compile(
+    r"TextToastRecord\{[0-9a-f]+\s+\d+:([^\s/]+)/\d+\b.*?\btext=(.*?)(?:\s+duration=\d+)?\}"
+)
+CUSTOM_TOAST_RE = re.compile(
+    r"CustomToastRecord\{[0-9a-f]+\s+\d+:([^\s/]+)/\d+\b"
+)
+LEGACY_TOAST_RE = re.compile(
+    r"ToastRecord\{[0-9a-f]+\b.*?\bpkg=([^\s}]+)"
+)
+TOAST_WINDOW_HDR_RE = re.compile(r"Window\{[0-9a-f]+\s+\S+\s+Toast\}")
+TOAST_WINDOW_PKG_RE = re.compile(r"\bpackage=([^\s]+)")
+
 IGNORED_SYSTEM_WINDOWS = {
     "NavigationBar",
     "NavigationBar_displayId_0",
@@ -138,6 +153,86 @@ IGNORED_SYSTEM_WINDOWS = {
     "ColorSideGestureLeft_displayId_0",
     "ColorSideGestureRight_displayId_0",
 }
+
+
+def parse_toasts(dumpsys_text: str) -> List[str]:
+    """Extract active toast warnings from dumpsys notification and window output."""
+    warnings: List[str] = []
+    found_record = False
+
+    for line in dumpsys_text.splitlines():
+        if "TextToastRecord{" in line:
+            m = TEXT_TOAST_RE.search(line)
+            if m:
+                found_record = True
+                pkg = m.group(1)
+                raw_text = m.group(2).translate(BIDI_CHARS)
+                clean_text = " ".join(raw_text.split())
+                if clean_text and clean_text not in ("<redacted>", "(redacted)", "null"):
+                    esc = clean_text.replace('"', '\\"')
+                    msg = f'! toast "{esc}" (pkg={pkg})'
+                else:
+                    msg = f"! toast active (pkg={pkg})"
+                if msg not in warnings:
+                    warnings.append(msg)
+            continue
+
+        if "CustomToastRecord{" in line:
+            m = CUSTOM_TOAST_RE.search(line)
+            if m:
+                found_record = True
+                msg = f"! toast active (pkg={m.group(1)}, custom view)"
+                if msg not in warnings:
+                    warnings.append(msg)
+            continue
+
+        if "ToastRecord{" in line:
+            m = LEGACY_TOAST_RE.search(line)
+            if m:
+                found_record = True
+                msg = f"! toast active (pkg={m.group(1)})"
+                if msg not in warnings:
+                    warnings.append(msg)
+            continue
+
+    if found_record:
+        return warnings
+
+    # Fallback: detect active Toast window in dumpsys window windows when notification queue had no record
+    in_toast_window = False
+    toast_pkg = ""
+    toast_visible = False
+    toast_hidden = False
+
+    def flush_toast_window() -> None:
+        if in_toast_window and toast_visible and not toast_hidden:
+            msg = f"! toast active (pkg={toast_pkg})" if toast_pkg else "! toast active"
+            if msg not in warnings:
+                warnings.append(msg)
+
+    for line in dumpsys_text.splitlines():
+        if TOAST_WINDOW_HDR_RE.search(line):
+            flush_toast_window()
+            in_toast_window = True
+            toast_pkg = ""
+            toast_visible = False
+            toast_hidden = False
+            continue
+        if in_toast_window:
+            if "Window #" in line and "Toast}" not in line:
+                flush_toast_window()
+                in_toast_window = False
+                continue
+            m_pkg = TOAST_WINDOW_PKG_RE.search(line)
+            if m_pkg:
+                toast_pkg = m_pkg.group(1)
+            if "isOnScreen=true" in line or "mHasSurface=true" in line:
+                toast_visible = True
+            if "isOnScreen=false" in line:
+                toast_hidden = True
+
+    flush_toast_window()
+    return warnings
 
 
 def parse_window_state(dumpsys_text: str) -> Tuple[str, int, int, List[str]]:
@@ -247,11 +342,13 @@ def parse_window_state(dumpsys_text: str) -> Tuple[str, int, int, List[str]]:
         short_name = win_name.split("/")[-1].rsplit(".", 1)[-1]
         if short_name in IGNORED_SYSTEM_WINDOWS or win_name in IGNORED_SYSTEM_WINDOWS:
             continue
+        if short_name == "Toast":
+            continue
         if short_name == "StatusBar" and min(x2 - x1, y2 - y1) <= 80:
             continue
 
         is_overlay = (focus_layer > 0 and layer > focus_layer) or any(
-            k in short_name for k in ("Popup", "Toast", "HeadsUp", "Overlay", "Alert")
+            k in short_name for k in ("Popup", "HeadsUp", "Overlay", "Alert")
         )
         if is_overlay:
             cx = (x1 + x2) // 2
@@ -298,6 +395,10 @@ def parse_window_state(dumpsys_text: str) -> Tuple[str, int, int, List[str]]:
                 f"(not in UI tree; use 'llmadb screen' to see buttons)"
             )
 
+    for toast_warning in parse_toasts(dumpsys_text):
+        if toast_warning not in overlay_warnings:
+            overlay_warnings.append(toast_warning)
+
     return focus_pkg, screen_w, screen_h, overlay_warnings
 
 
@@ -325,7 +426,7 @@ def map_class_to_type(class_name: str) -> str:
         return "switch"
     if name == "RadioButton":
         return "radio"
-    if name == "SeekBar":
+    if name in ("SeekBar", "Slider"):
         return "slider"
     if name == "ImageView":
         return "image"
@@ -334,20 +435,6 @@ def map_class_to_type(class_name: str) -> str:
     if name in ("ScrollView", "RecyclerView", "ListView", "Workspace", "ViewPager"):
         return "scroll"
     return "view"
-
-
-def extract_first_descendant_text(node: ET.Element) -> str:
-    """Find text of first descendant with text or content-desc."""
-    for child in node.iter("node"):
-        if child is node:
-            continue
-        text = child.attrib.get("text", "").strip()
-        if text:
-            return text
-        desc = child.attrib.get("content-desc", "").strip()
-        if desc:
-            return desc
-    return ""
 
 
 BIDI_CHARS = dict.fromkeys(
@@ -441,8 +528,14 @@ def should_include_node(node: RawNode, screen_w: int, screen_h: int) -> bool:
     is_interactive_class = class_leaf in INTERACTIVE_CLASSES
     # Include Flutter Semantics(identifier: ...) / custom bare semantic IDs without inflating native :id/ containers
     has_semantic_id = bool(node.resource_id.strip()) and ":id/" not in node.resource_id
+    # Include leaf Material 3 / Android 17 slider containers (e.g. Settings slider_frame)
+    is_slider_leaf = (
+        not node.children
+        and bool(node.resource_id)
+        and node.resource_id.lower().endswith(SLIDER_ID_SUFFIXES)
+    )
 
-    return has_text or is_interactive or is_interactive_class or has_semantic_id
+    return has_text or is_interactive or is_interactive_class or has_semantic_id or is_slider_leaf
 
 
 def parse_ui_tree(
@@ -599,6 +692,13 @@ def parse_ui_tree(
         cy = (bounds[1] + bounds[3]) // 2
 
         node_type = map_class_to_type(node.class_name)
+        if (
+            node_type == "view"
+            and not node.children
+            and node.resource_id
+            and node.resource_id.lower().endswith(SLIDER_ID_SUFFIXES)
+        ):
+            node_type = "slider"
 
         # Short ID calculation
         short_id = ""

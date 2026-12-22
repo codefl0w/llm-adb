@@ -1,7 +1,6 @@
 """Device discovery, listing, state validation, and resolution."""
 
 import os
-import re
 from dataclasses import dataclass
 from typing import List, Optional
 

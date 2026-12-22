@@ -1,6 +1,7 @@
-"""Handlers for app lifecycle commands: launch, stop, and clear."""
+"""Handlers for app lifecycle and intent commands: launch, stop, clear, and open."""
 
 import re
+import shlex
 import sys
 import time
 from typing import List, Optional
@@ -18,8 +19,10 @@ from llmadb.errors import (
     EXIT_USAGE,
     LlmadbError,
 )
+from llmadb.output import emit_lines
 
 COMPONENT_RE = re.compile(r"^([a-zA-Z0-9_.]+/[a-zA-Z0-9_.$]+)$")
+URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+_.-]*:")
 
 
 def resolve_launcher_component(adb: Adb, pkg: str, serial: str) -> Optional[str]:
@@ -57,34 +60,87 @@ def resolve_launcher_component(adb: Adb, pkg: str, serial: str) -> Optional[str]
     return None
 
 
+def _parse_single_package_arg(args: List[str], cmd_name: str) -> str:
+    """Validate and extract a single package positional argument."""
+    pkg = ""
+    for a in args:
+        if a.startswith("-"):
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unknown {cmd_name} option '{a}'",
+                hint=f"usage: llmadb {cmd_name} <package>",
+                exit_code=EXIT_USAGE,
+            )
+        if pkg:
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unexpected extra argument '{a}'",
+                hint=f"usage: llmadb {cmd_name} <package>",
+                exit_code=EXIT_USAGE,
+            )
+        pkg = a.strip()
+
+    if not pkg:
+        raise LlmadbError(
+            code=E_USAGE,
+            message="missing package name",
+            hint=f"usage: llmadb {cmd_name} <package>",
+            exit_code=EXIT_USAGE,
+        )
+    return pkg
+
+
 def run_launch(
     args: List[str],
     adb: Adb,
     serial: Optional[str] = None,
     max_lines: Optional[int] = None,
 ) -> int:
-    """Handle 'launch <pkg>': resolve launcher activity, start app, and return current state."""
+    """Handle 'launch [--stop] <pkg>': optionally force-stop, start app, and return current state."""
+    stop_first = False
     pkg = ""
+
     for a in args:
-        if not a.startswith("-"):
+        if a == "--stop":
+            stop_first = True
+        elif a.startswith("-"):
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unknown launch option '{a}'",
+                hint="usage: llmadb launch [--stop] <package>",
+                exit_code=EXIT_USAGE,
+            )
+        elif pkg:
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unexpected extra argument '{a}'",
+                hint="usage: llmadb launch [--stop] <package>",
+                exit_code=EXIT_USAGE,
+            )
+        else:
             pkg = a.strip()
-            break
 
     if not pkg:
         raise LlmadbError(
             code=E_USAGE,
             message="missing package name",
-            hint="usage: llmadb launch <package>",
+            hint="usage: llmadb launch [--stop] <package>",
             exit_code=EXIT_USAGE,
         )
 
     target_serial = resolve_device(adb, explicit_serial=serial)
+
+    if stop_first:
+        base_pkg = pkg.split("/", 1)[0]
+        adb.run(["shell", "am", "force-stop", base_pkg], serial=target_serial, timeout=5.0, check=True)
+        time.sleep(0.15)
+
     component = resolve_launcher_component(adb, pkg, serial=target_serial)
 
     launched = False
     if component:
         start_res = adb.run(
-            ["shell", "am", "start", "-n", component],
+            ["shell", f"am start -n {shlex.quote(component)}"],
             serial=target_serial,
             timeout=10.0,
         )
@@ -94,12 +150,13 @@ def run_launch(
 
     if not launched:
         # Fallback: monkey launcher intent
+        base_pkg = pkg.split("/", 1)[0]
         monkey_res = adb.run(
             [
                 "shell",
                 "monkey",
                 "-p",
-                pkg,
+                base_pkg,
                 "-c",
                 "android.intent.category.LAUNCHER",
                 "1",
@@ -118,8 +175,106 @@ def run_launch(
 
     time.sleep(0.3)
     state = get_current_state(adb, serial=target_serial)
-    sys.stdout.write(state + "\n")
-    sys.stdout.flush()
+    emit_lines([state], max_lines=max_lines)
+    return 0
+
+
+def run_open(
+    args: List[str],
+    adb: Adb,
+    serial: Optional[str] = None,
+    max_lines: Optional[int] = None,
+) -> int:
+    """Handle 'open <url|uri> [--pkg P]': launch VIEW intent for URLs, App Links, or deep links."""
+    uri = ""
+    target_pkg: Optional[str] = None
+    end_of_opts = False
+
+    idx = 0
+    while idx < len(args):
+        a = args[idx]
+        if not end_of_opts and a == "--":
+            end_of_opts = True
+            idx += 1
+            continue
+        if not end_of_opts and a == "--pkg":
+            if idx + 1 >= len(args):
+                raise LlmadbError(E_USAGE, "option --pkg requires package name", "specify --pkg <package>", EXIT_USAGE)
+            target_pkg = args[idx + 1].strip()
+            idx += 2
+            continue
+        if not end_of_opts and a.startswith("--pkg="):
+            target_pkg = a.split("=", 1)[1].strip()
+            idx += 1
+            continue
+        if not end_of_opts and a.startswith("-"):
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unknown open option '{a}'",
+                hint="usage: llmadb open <url|uri> [--pkg P]",
+                exit_code=EXIT_USAGE,
+            )
+        if not uri:
+            uri = a.strip()
+            idx += 1
+        else:
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unexpected extra argument '{a}'",
+                hint="usage: llmadb open <url|uri> [--pkg P]",
+                exit_code=EXIT_USAGE,
+            )
+
+    if not uri:
+        raise LlmadbError(
+            code=E_USAGE,
+            message="missing URL or URI argument",
+            hint="usage: llmadb open <url|uri> [--pkg P] (e.g. llmadb open https://example.com)",
+            exit_code=EXIT_USAGE,
+        )
+
+    if not URI_SCHEME_RE.match(uri):
+        raise LlmadbError(
+            code=E_USAGE,
+            message=f"invalid URI '{uri}': missing scheme",
+            hint="include a URI scheme (e.g. https://example.com, myapp://callback, or tel:+15551234)",
+            exit_code=EXIT_USAGE,
+        )
+
+    target_serial = resolve_device(adb, explicit_serial=serial)
+    cmd = f"am start -a android.intent.action.VIEW -d {shlex.quote(uri)}"
+    if target_pkg:
+        cmd += f" -p {shlex.quote(target_pkg)}"
+
+    res = adb.run(["shell", cmd], serial=target_serial, timeout=10.0)
+    combined = f"{res.text}\n{res.stderr_text}"
+    if (
+        res.code != 0
+        or "Error:" in combined
+        or "unable to resolve Intent" in combined
+        or "Exception" in combined
+    ):
+        err_line = next(
+            (l.strip() for l in combined.splitlines() if "Error" in l or "Exception" in l or "unable to resolve" in l),
+            combined.strip() or f"exit code {res.code}",
+        )
+        if "unable to resolve" in combined or "Activity not found" in combined or "does not exist" in combined:
+            raise LlmadbError(
+                code=E_NOT_FOUND,
+                message=f"no activity found to open '{uri}': {err_line}",
+                hint="verify URI scheme or target package with 'llmadb info <pkg>'",
+                exit_code=EXIT_NOT_FOUND,
+            )
+        raise LlmadbError(
+            code=E_ADB,
+            message=f"failed to open '{uri}': {err_line}",
+            hint="check URI syntax and target app availability",
+            exit_code=EXIT_ADB,
+        )
+
+    time.sleep(0.3)
+    state = get_current_state(adb, serial=target_serial)
+    emit_lines([state], max_lines=max_lines)
     return 0
 
 
@@ -130,19 +285,7 @@ def run_stop(
     max_lines: Optional[int] = None,
 ) -> int:
     """Handle 'stop <pkg>': force-stop application."""
-    pkg = ""
-    for a in args:
-        if not a.startswith("-"):
-            pkg = a.strip()
-            break
-
-    if not pkg:
-        raise LlmadbError(
-            code=E_USAGE,
-            message="missing package name",
-            hint="usage: llmadb stop <package>",
-            exit_code=EXIT_USAGE,
-        )
+    pkg = _parse_single_package_arg(args, "stop")
 
     target_serial = resolve_device(adb, explicit_serial=serial)
     adb.run(["shell", "am", "force-stop", pkg], serial=target_serial, timeout=5.0, check=True)
@@ -158,19 +301,7 @@ def run_clear(
     max_lines: Optional[int] = None,
 ) -> int:
     """Handle 'clear <pkg>': clear application data and cache via pm clear."""
-    pkg = ""
-    for a in args:
-        if not a.startswith("-"):
-            pkg = a.strip()
-            break
-
-    if not pkg:
-        raise LlmadbError(
-            code=E_USAGE,
-            message="missing package name",
-            hint="usage: llmadb clear <package>",
-            exit_code=EXIT_USAGE,
-        )
+    pkg = _parse_single_package_arg(args, "clear")
 
     target_serial = resolve_device(adb, explicit_serial=serial)
     res = adb.run(["shell", "pm", "clear", pkg], serial=target_serial, timeout=10.0)

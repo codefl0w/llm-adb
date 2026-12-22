@@ -287,6 +287,8 @@ def merge_ocr_into_snapshot(
     fallback_snap_id: int,
     screen_width: int,
     screen_height: int,
+    fallback_rotation: int = 0,
+    fallback_package: str = "",
 ) -> Tuple[Snapshot, List[Element]]:
     """Merge OCR detections into existing UI Snapshot (or build a new Snapshot) so `llmadb tap` can target them."""
     if snapshot is None:
@@ -296,8 +298,8 @@ def merge_ocr_into_snapshot(
             id=fallback_snap_id,
             screen_width=screen_width,
             screen_height=screen_height,
-            app_package="",
-            rotation=0,
+            app_package=fallback_package,
+            rotation=fallback_rotation,
             elements=[],
         )
     else:

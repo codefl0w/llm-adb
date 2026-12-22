@@ -12,7 +12,11 @@ from llmadb.cache import (
     load_snapshot,
     save_snapshot,
 )
-from llmadb.commands.ui import dump_hierarchy_bytes, enrich_snapshot_with_window_state
+from llmadb.commands.ui import (
+    detect_active_toasts,
+    dump_hierarchy_bytes,
+    enrich_snapshot_with_window_state,
+)
 from llmadb.device import resolve_device
 from llmadb.errors import (
     E_AMBIGUOUS,
@@ -22,6 +26,7 @@ from llmadb.errors import (
     EXIT_USAGE,
     LlmadbError,
 )
+from llmadb.output import emit_text
 from llmadb.uitree import Element, Snapshot, format_snapshot_diff, parse_ui_tree
 
 
@@ -35,6 +40,8 @@ def settle_ui(
 ) -> Snapshot:
     """Wait for UI to settle. Fast by default (150ms animation pause + single dump)."""
     time.sleep(0.15)
+    # Probe ephemeral LENGTH_SHORT (~2s) toasts before uiautomator dump blocks for 1-3.5s
+    early_toasts = detect_active_toasts(adb, serial=serial)
     raw_bytes = dump_hierarchy_bytes(adb, serial=serial)
 
     if wait_settle and b"could not get idle state" not in raw_bytes:
@@ -52,6 +59,9 @@ def settle_ui(
     snap_id = get_next_snapshot_id(serial)
     snapshot = parse_ui_tree(raw_bytes, snapshot_id=snap_id)
     enrich_snapshot_with_window_state(adb, serial=serial, snapshot=snapshot, raw_bytes=raw_bytes)
+    for tw in early_toasts:
+        if tw not in snapshot.warnings:
+            snapshot.warnings.append(tw)
 
     # Preserve prior OCR elements if screen remained busy/animating on the same app and orientation
     if (
@@ -461,12 +471,16 @@ def run_tap(
                 settle_timeout = float(args[idx + 1])
             except ValueError:
                 raise LlmadbError(E_USAGE, f"invalid settle timeout: {args[idx + 1]}", "must be number", EXIT_USAGE)
+            if settle_timeout < 0:
+                raise LlmadbError(E_USAGE, f"invalid settle timeout: {args[idx + 1]}", "must be non-negative", EXIT_USAGE)
             idx += 2
         elif a.startswith("--settle-timeout="):
             try:
                 settle_timeout = float(a.split("=", 1)[1])
             except ValueError:
                 raise LlmadbError(E_USAGE, f"invalid settle timeout: {a}", "must be number", EXIT_USAGE)
+            if settle_timeout < 0:
+                raise LlmadbError(E_USAGE, f"invalid settle timeout: {a}", "must be non-negative", EXIT_USAGE)
             idx += 1
         elif a in ("--no-ui", "--diff", "--wait-settle"):
             idx += 1
@@ -543,15 +557,5 @@ def run_tap(
     else:
         output = new_snapshot.format_tree()
 
-    lines = output.splitlines()
-
-    if max_lines is not None and max_lines >= 0 and len(lines) > max_lines:
-        truncated = len(lines) - max_lines
-        for line in lines[:max_lines]:
-            sys.stdout.write(line + "\n")
-        sys.stdout.write(f"[truncated: {truncated} more lines]\n")
-    else:
-        for line in lines:
-            sys.stdout.write(line + "\n")
-    sys.stdout.flush()
+    emit_text(output, max_lines=max_lines)
     return 0

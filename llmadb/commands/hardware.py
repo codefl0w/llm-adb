@@ -2,12 +2,12 @@
 
 import json
 import re
-import sys
 from typing import Any, Dict, List, Optional
 
 from llmadb.adb import Adb
 from llmadb.device import resolve_device
 from llmadb.errors import E_USAGE, EXIT_USAGE, LlmadbError
+from llmadb.output import emit_text
 from llmadb.shellbatch import run_batch
 
 PROP_RE = re.compile(r"^\[(.*?)\]: \[(.*?)\]$")
@@ -95,14 +95,26 @@ def parse_meminfo(text: str) -> Dict[str, int]:
 
 
 def parse_df(text: str) -> Dict[str, float]:
-    """Parse df /data output for size and used in GB."""
-    lines = text.strip().splitlines()
+    """Parse df -k /data output for size and used in GB (handles wrapped 2-line rows)."""
+    lines = [l for l in text.strip().splitlines() if l.strip()]
     if len(lines) < 2:
         return {"data_size_gb": 0.0, "data_used_gb": 0.0}
 
-    # Take the last line which corresponds to the mount
     row = lines[-1].split()
-    # Format: Filesystem 1K-blocks Used Available Use% Mounted
+    # Anchor on Use% token (e.g. '21%') so both 6-col standard and 5-col wrapped rows parse cleanly
+    pct_idx = next((i for i, tok in enumerate(row) if tok.endswith("%")), -1)
+    if pct_idx >= 3:
+        try:
+            total_1k = float(row[pct_idx - 3])
+            used_1k = float(row[pct_idx - 2])
+            return {
+                "data_size_gb": round(total_1k / (1024 * 1024), 1),
+                "data_used_gb": round(used_1k / (1024 * 1024), 1),
+            }
+        except ValueError:
+            pass
+
+    # Fallback: Filesystem 1K-blocks Used Available Use% Mounted
     if len(row) >= 4:
         try:
             total_1k = float(row[1])
@@ -133,9 +145,9 @@ def get_hardware_info(adb: Adb, serial: Optional[str] = None) -> Dict[str, Any]:
         "wm_size": "wm size",
         "wm_density": "wm density",
         "meminfo": "cat /proc/meminfo",
-        "df": "df /data",
+        "df": "df -k /data",
         "getenforce": "getenforce",
-        "su": "su -c id 2>&1",
+        "su": "which su >/dev/null 2>&1 && (timeout 1 su -c id 2>&1 || su -c id 2>&1) || echo 'su: not found'",
     }
     raw = run_batch(adb, batch_cmds, serial=serial, timeout=10.0)
 
@@ -254,14 +266,5 @@ def run_hardware(
     target_serial = resolve_device(adb, explicit_serial=serial)
     info = get_hardware_info(adb, serial=target_serial)
     output = json.dumps(info, indent=2) if json_mode else format_hardware_text(info)
-
-    lines = output.splitlines()
-    if max_lines is not None and max_lines >= 0 and len(lines) > max_lines:
-        truncated = len(lines) - max_lines
-        for line in lines[:max_lines]:
-            sys.stdout.write(line + "\n")
-        sys.stdout.write(f"[truncated: {truncated} more lines]\n")
-    else:
-        sys.stdout.write(output + "\n")
-    sys.stdout.flush()
+    emit_text(output, max_lines=max_lines)
     return 0

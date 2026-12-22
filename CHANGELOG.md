@@ -1,5 +1,40 @@
 # Changelog
 
+## 2026-12-22
+
+### Added
+- Add `llmadb slide <idx|--text X|--id Y> <0..100%>` for direct slider/SeekBar track positioning without `--bounds` math
+- Add `llmadb wake [--stay-awake ...]` and `llmadb unlock [PIN] [--stay-awake ...]` for display wake, keyguard dismissal, PIN entry, and stay-awake control
+- Add `llmadb launch --stop <pkg>` for single-call cold restarts and `llmadb open <url|uri> [--pkg P]` for URLs, App Links, and OAuth/deep-link URIs
+- Add `llmadb scroll-to <--text X|--id Y> [--dir up|down|left|right] [--max-swipes 8]` with early end-of-list content-hash stop
+- Add ephemeral Toast capture (`! toast "..." (pkg=...)`) on settled UI dumps (`ui`, `tap`, `type`, `swipe`, `key`)
+- Add `llmadb notifications [--pkg P] [--json] [--full]` to read active notification titles, text, and actions without pulling down the shade
+- Add `llmadb clipboard [get|set "<text>"]` and Unicode/multiline auto-paste (`llmadb type --paste` / automatic fallback via zero-install `app_process` helper + `KEYCODE_PASTE` fallback)
+- Add `cut`, `copy`, and `paste` key aliases in `llmadb key`
+- Add per-subcommand `--help` / `-h` usage output for all owned commands
+- Add shared `llmadb/output.py` output helper (`--max-lines` support across all commands including `wait-for`)
+- Add `--` separator in `llmadb type` to support typing text starting with `-`
+
+### Fixed
+- Fix `llmadb screen` validating options after device resolution and reject invalid negative `--max-edge`, `--grid`, `--element`, and `tap --settle-timeout` values
+- Fix `llmadb launch` shell-quoting for inner-class activity names containing `$` and invalidate stale snapshots on `llmadb unlock`
+- Fix `llmadb swipe` falling back to hardcoded `1080x1920` when `snap.json` is missing (now queries live display dimensions)
+- Fix `format_snapshot_diff` (`--diff`) ignoring element flag changes (`[checked]`, `[focused]`, `[-enabled]`)
+- Fix `llmadb screen --region` grid drawing crop-relative `0,100...` labels instead of true device coordinates
+- Fix `llmadb screen -o` saving PNG bytes into `.jpg`/`.webp` files instead of matching format
+- Fix `llmadb screen --element N` resolving against a newly re-dumped snapshot instead of the inspected cache (and allow `--no-ui --element N`)
+- Fix `llmadb screen --no-ui --ocr` hardcoding `rotation=0` in landscape
+- Fix `llmadb clear-cache` ignoring `LLMADB_SERIAL` / `ANDROID_SERIAL` env vars
+- Fix `llmadb current` truncating inner-class activity names containing `$`
+- Fix shell quoting and Android 8+ `ps -A` PID fallback in `info` and `log`
+- Fix `hardware` `df -k /data` wrapped-line parsing and `su` timeout guard
+- Fix unguarded int/float parsing and silently ignored unknown flags across `type`, `swipe`, `key`, `wait-for`, `ui`, `current`, `devices`, `info`, `launch`, `stop`, `clear`, and `mark`
+
+### Changed
+- Align `README.md` documentation for `0.2.0` commands, `status`, `rotate`, `clear-cache`, `tap --wait-settle`, `log --level`, exit codes, and standalone binary OCR note
+- Remove unused dead code (`extract_first_descendant_text` and unused imports/variables)
+- Bump version to `0.2.0`
+
 ## 2026-11-20
 
 ### Added

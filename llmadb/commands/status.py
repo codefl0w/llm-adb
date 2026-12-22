@@ -2,13 +2,13 @@
 
 import json
 import re
-import sys
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from llmadb.adb import Adb
 from llmadb.device import resolve_device
 from llmadb.errors import E_USAGE, EXIT_USAGE, LlmadbError
+from llmadb.output import emit_text
 from llmadb.shellbatch import run_batch
 
 SSID_RE = re.compile(r'SSID:\s*(?:"([^"]+)"|([^\s,]+))')
@@ -206,14 +206,5 @@ def run_status(
     target_serial = resolve_device(adb, explicit_serial=serial)
     status = query_device_status(adb, serial=target_serial)
     out = json.dumps(status_to_dict(status), indent=2) if json_mode else format_status_text(status)
-
-    lines = out.splitlines()
-    if max_lines is not None and max_lines >= 0 and len(lines) > max_lines:
-        truncated = len(lines) - max_lines
-        for line in lines[:max_lines]:
-            sys.stdout.write(line + "\n")
-        sys.stdout.write(f"[truncated: {truncated} more lines]\n")
-    else:
-        sys.stdout.write(out + "\n")
-    sys.stdout.flush()
+    emit_text(out, max_lines=max_lines)
     return 0

@@ -1,7 +1,7 @@
 """Handler for 'info' command: condensed package metadata, permissions, and runtime state."""
 
 import re
-import sys
+import shlex
 from typing import Any, Dict, List, Optional
 
 from llmadb.adb import Adb
@@ -13,6 +13,7 @@ from llmadb.errors import (
     EXIT_USAGE,
     LlmadbError,
 )
+from llmadb.output import emit_text
 from llmadb.shellbatch import run_batch
 
 VERSION_CODE_RE = re.compile(r"versionCode=(\d+)")
@@ -224,9 +225,21 @@ def run_info(
     """Execute 'info <package>' command."""
     pkg = ""
     for a in args:
-        if not a.startswith("-"):
-            pkg = a.strip()
-            break
+        if a.startswith("-"):
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unknown info option '{a}'",
+                hint="usage: llmadb info <package>",
+                exit_code=EXIT_USAGE,
+            )
+        if pkg:
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unexpected extra argument '{a}'",
+                hint="usage: llmadb info <package>",
+                exit_code=EXIT_USAGE,
+            )
+        pkg = a.strip()
 
     if not pkg:
         raise LlmadbError(
@@ -237,11 +250,12 @@ def run_info(
         )
 
     target_serial = resolve_device(adb, explicit_serial=serial)
+    q_pkg = shlex.quote(pkg)
 
     batch_cmds = {
-        "dumpsys": f"dumpsys package {pkg}",
-        "resolve": f"cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {pkg} 2>/dev/null",
-        "pid": f"pidof {pkg} 2>/dev/null",
+        "dumpsys": f"dumpsys package {q_pkg}",
+        "resolve": f"cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {q_pkg} 2>/dev/null",
+        "pid": f"pidof {q_pkg} 2>/dev/null",
     }
     raw = run_batch(adb, batch_cmds, serial=target_serial, timeout=10.0)
 
@@ -252,15 +266,5 @@ def run_info(
         pid_text=raw.get("pid", ""),
     )
     output = format_package_info(info)
-    lines = output.splitlines()
-
-    if max_lines is not None and max_lines >= 0 and len(lines) > max_lines:
-        truncated = len(lines) - max_lines
-        for line in lines[:max_lines]:
-            sys.stdout.write(line + "\n")
-        sys.stdout.write(f"[truncated: {truncated} more lines]\n")
-    else:
-        for line in lines:
-            sys.stdout.write(line + "\n")
-    sys.stdout.flush()
+    emit_text(output, max_lines=max_lines)
     return 0

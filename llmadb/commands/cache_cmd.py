@@ -1,5 +1,6 @@
 """Handler for 'clear-cache' command: purge temporary screenshots and snapshots."""
 
+import os
 import sys
 from typing import List, Optional
 
@@ -27,7 +28,8 @@ def run_clear_cache(
                 exit_code=EXIT_USAGE,
             )
 
-    count, total_bytes = clear_cache(serial=serial, all_data=all_data)
+    effective_serial = serial or os.environ.get("LLMADB_SERIAL") or os.environ.get("ANDROID_SERIAL")
+    count, total_bytes = clear_cache(serial=effective_serial, all_data=all_data)
     sys.stdout.write(f"cleared {count} files ({format_byte_size(total_bytes)})\n")
     sys.stdout.flush()
     return 0

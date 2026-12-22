@@ -5,7 +5,9 @@ from typing import List, Optional, Tuple
 
 from llmadb.adb import Adb
 from llmadb.cache import load_snapshot
+from llmadb.commands.clipboard import paste_text
 from llmadb.commands.tap import settle_ui
+from llmadb.commands.ui import detect_window_state
 from llmadb.device import resolve_device
 from llmadb.errors import (
     E_UNSUPPORTED,
@@ -13,6 +15,7 @@ from llmadb.errors import (
     EXIT_USAGE,
     LlmadbError,
 )
+from llmadb.output import emit_text
 from llmadb.uitree import Snapshot, format_snapshot_diff
 
 KEY_MAP = {
@@ -28,6 +31,9 @@ KEY_MAP = {
     "app_switch": 187,
     "delete": 67,
     "del": 67,
+    "cut": 277,
+    "copy": 278,
+    "paste": 279,
 }
 
 
@@ -74,17 +80,55 @@ def post_action_output(
     else:
         output = new_snapshot.format_tree()
 
-    lines = output.splitlines()
-    if max_lines is not None and max_lines >= 0 and len(lines) > max_lines:
-        truncated = len(lines) - max_lines
-        for line in lines[:max_lines]:
-            sys.stdout.write(line + "\n")
-        sys.stdout.write(f"[truncated: {truncated} more lines]\n")
-    else:
-        for line in lines:
-            sys.stdout.write(line + "\n")
-    sys.stdout.flush()
+    emit_text(output, max_lines=max_lines)
     return 0
+
+
+def _parse_float_opt(raw: str, name: str, positive: bool = False) -> float:
+    try:
+        val = float(raw)
+    except ValueError:
+        raise LlmadbError(
+            code=E_USAGE,
+            message=f"invalid {name} value: {raw}",
+            hint=f"{name} must be a valid number",
+            exit_code=EXIT_USAGE,
+        )
+    if positive and val <= 0:
+        raise LlmadbError(
+            code=E_USAGE,
+            message=f"invalid {name} value: {raw}",
+            hint=f"{name} must be greater than 0",
+            exit_code=EXIT_USAGE,
+        )
+    if not positive and val < 0:
+        raise LlmadbError(
+            code=E_USAGE,
+            message=f"invalid {name} value: {raw}",
+            hint=f"{name} must be non-negative",
+            exit_code=EXIT_USAGE,
+        )
+    return val
+
+
+def _parse_int_opt(raw: str, name: str, positive: bool = True) -> int:
+    try:
+        val = int(raw)
+    except ValueError:
+        raise LlmadbError(
+            code=E_USAGE,
+            message=f"invalid {name} value: {raw}",
+            hint=f"{name} must be a valid integer",
+            exit_code=EXIT_USAGE,
+        )
+    if positive and val <= 0:
+        raise LlmadbError(
+            code=E_USAGE,
+            message=f"invalid {name} value: {raw}",
+            hint=f"{name} must be a positive integer",
+            exit_code=EXIT_USAGE,
+        )
+    return val
 
 
 def clear_focused_field(
@@ -128,33 +172,86 @@ def run_type(
     max_lines: Optional[int] = None,
 ) -> int:
     """Handle 'type' command."""
-    target_serial = resolve_device(adb, explicit_serial=serial)
-
     text_to_type = ""
-    press_enter = "--enter" in args
-    clear_field = "--clear" in args
-    no_ui = "--no-ui" in args
-    diff_mode = "--diff" in args
-    wait_settle = "--wait-settle" in args
+    press_enter = False
+    clear_field = False
+    paste_mode = False
+    no_ui = False
+    diff_mode = False
+    wait_settle = False
     settle_timeout = 2.0
+    end_of_opts = False
 
     idx = 0
     while idx < len(args):
         a = args[idx]
-        if a in ("--enter", "--clear", "--no-ui", "--diff"):
+        if end_of_opts:
+            if not text_to_type:
+                text_to_type = a
+                idx += 1
+                continue
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unexpected extra argument '{a}'",
+                hint='usage: llmadb type "<text>" [--clear] [--enter] [--paste] [--diff] [--no-ui] [--wait-settle]',
+                exit_code=EXIT_USAGE,
+            )
+        if a == "--":
+            end_of_opts = True
+            idx += 1
+        elif a == "--enter":
+            press_enter = True
+            idx += 1
+        elif a == "--clear":
+            clear_field = True
+            idx += 1
+        elif a == "--paste":
+            paste_mode = True
+            idx += 1
+        elif a == "--no-ui":
+            no_ui = True
+            idx += 1
+        elif a == "--diff":
+            diff_mode = True
+            idx += 1
+        elif a == "--wait-settle":
+            wait_settle = True
             idx += 1
         elif a == "--settle-timeout":
-            if idx + 1 < len(args):
-                settle_timeout = float(args[idx + 1])
-                idx += 2
-            else:
-                idx += 1
-        elif not text_to_type and not a.startswith("-"):
+            if idx + 1 >= len(args):
+                raise LlmadbError(E_USAGE, "option --settle-timeout requires number", "specify timeout in seconds", EXIT_USAGE)
+            settle_timeout = _parse_float_opt(args[idx + 1], "--settle-timeout")
+            idx += 2
+        elif a.startswith("--settle-timeout="):
+            settle_timeout = _parse_float_opt(a.split("=", 1)[1], "--settle-timeout")
+            idx += 1
+        elif a.startswith("-"):
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unknown type option '{a}'",
+                hint='usage: llmadb type "<text>" [--clear] [--enter] [--paste] [--diff] [--no-ui] [--wait-settle]',
+                exit_code=EXIT_USAGE,
+            )
+        elif not text_to_type:
             text_to_type = a
             idx += 1
         else:
-            idx += 1
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unexpected extra argument '{a}'",
+                hint='quote text containing spaces: llmadb type "hello world"',
+                exit_code=EXIT_USAGE,
+            )
 
+    if not text_to_type and not clear_field and not press_enter:
+        raise LlmadbError(
+            code=E_USAGE,
+            message="missing text to type",
+            hint='provide text or pass --clear / --enter: llmadb type "hello"',
+            exit_code=EXIT_USAGE,
+        )
+
+    target_serial = resolve_device(adb, explicit_serial=serial)
     prev_snapshot = load_snapshot(target_serial)
 
     # Optional clear
@@ -162,24 +259,26 @@ def run_type(
         clear_focused_field(adb, serial=target_serial, prev_snapshot=prev_snapshot)
 
     if text_to_type:
-        if not text_to_type.isascii():
-            raise LlmadbError(
-                code=E_UNSUPPORTED,
-                message=f"non-ASCII characters in '{text_to_type}' are not supported by Android input text",
-                hint="use ASCII characters only; Android KeyCharacterMap drops or crashes on non-ASCII input",
-                exit_code=EXIT_USAGE,
-            )
-        escaped = escape_input_text(text_to_type)
-        res = adb.run(["shell", "input", "text", escaped], serial=target_serial)
-        combined = f"{res.text}\n{res.stderr_text}"
-        if res.code != 0 or "Exception occurred" in combined or "NullPointerException" in combined:
-            err_line = next((l.strip() for l in combined.splitlines() if l.strip()), "input text command failed")
-            raise LlmadbError(
-                code=E_UNSUPPORTED,
-                message=f"input text failed: {err_line}",
-                hint="ensure an input field is focused and text contains only standard ASCII characters",
-                exit_code=EXIT_USAGE,
-            )
+        needs_paste = (
+            paste_mode
+            or (not text_to_type.isascii())
+            or ("\n" in text_to_type)
+            or ("\r" in text_to_type)
+        )
+        if needs_paste:
+            paste_text(adb, serial=target_serial, text=text_to_type)
+        else:
+            escaped = escape_input_text(text_to_type)
+            res = adb.run(["shell", "input", "text", escaped], serial=target_serial)
+            combined = f"{res.text}\n{res.stderr_text}"
+            if res.code != 0 or "Exception occurred" in combined or "NullPointerException" in combined:
+                err_line = next((l.strip() for l in combined.splitlines() if l.strip()), "input text command failed")
+                raise LlmadbError(
+                    code=E_UNSUPPORTED,
+                    message=f"input text failed: {err_line}",
+                    hint="ensure an input field is focused or retry with 'llmadb type --paste'",
+                    exit_code=EXIT_USAGE,
+                )
 
     if press_enter:
         adb.run(["shell", "input", "keyevent", "66"], serial=target_serial)
@@ -246,6 +345,26 @@ def compute_swipe_coords(
     return x1, y1, x2, y2
 
 
+def _parse_xy_pair(raw: str) -> Tuple[int, int]:
+    parts = raw.split(",")
+    if len(parts) != 2:
+        raise LlmadbError(
+            code=E_USAGE,
+            message=f"invalid coordinates '{raw}'",
+            hint="specify coordinates as x,y integers (e.g. 540,1200)",
+            exit_code=EXIT_USAGE,
+        )
+    try:
+        return int(parts[0].strip()), int(parts[1].strip())
+    except ValueError:
+        raise LlmadbError(
+            code=E_USAGE,
+            message=f"invalid coordinates '{raw}'",
+            hint="specify coordinates as x,y integers (e.g. 540,1200)",
+            exit_code=EXIT_USAGE,
+        )
+
+
 def run_swipe(
     args: List[str],
     adb: Adb,
@@ -253,15 +372,11 @@ def run_swipe(
     max_lines: Optional[int] = None,
 ) -> int:
     """Handle 'swipe' command."""
-    target_serial = resolve_device(adb, explicit_serial=serial)
-
-    direction: Optional[str] = None
     dist = 0.5
     dur = 300
-    explicit_coords: Optional[Tuple[int, int, int, int]] = None
-    no_ui = "--no-ui" in args
-    diff_mode = "--diff" in args
-    wait_settle = "--wait-settle" in args
+    no_ui = False
+    diff_mode = False
+    wait_settle = False
     settle_timeout = 2.0
 
     idx = 0
@@ -269,36 +384,48 @@ def run_swipe(
     while idx < len(args):
         a = args[idx]
         if a == "--dist":
-            if idx + 1 < len(args):
-                dist = float(args[idx + 1])
-                idx += 2
-            else:
-                idx += 1
+            if idx + 1 >= len(args):
+                raise LlmadbError(E_USAGE, "option --dist requires number", "specify swipe distance fraction (e.g. --dist 0.5)", EXIT_USAGE)
+            dist = _parse_float_opt(args[idx + 1], "--dist", positive=True)
+            idx += 2
         elif a.startswith("--dist="):
-            dist = float(a.split("=", 1)[1])
+            dist = _parse_float_opt(a.split("=", 1)[1], "--dist", positive=True)
             idx += 1
         elif a == "--dur":
-            if idx + 1 < len(args):
-                dur = int(args[idx + 1])
-                idx += 2
-            else:
-                idx += 1
+            if idx + 1 >= len(args):
+                raise LlmadbError(E_USAGE, "option --dur requires integer", "specify swipe duration in ms (e.g. --dur 300)", EXIT_USAGE)
+            dur = _parse_int_opt(args[idx + 1], "--dur", positive=True)
+            idx += 2
         elif a.startswith("--dur="):
-            dur = int(a.split("=", 1)[1])
+            dur = _parse_int_opt(a.split("=", 1)[1], "--dur", positive=True)
             idx += 1
         elif a == "--settle-timeout":
-            if idx + 1 < len(args):
-                settle_timeout = float(args[idx + 1])
-                idx += 2
-            else:
-                idx += 1
-        elif a in ("--no-ui", "--diff", "--wait-settle"):
+            if idx + 1 >= len(args):
+                raise LlmadbError(E_USAGE, "option --settle-timeout requires number", "specify timeout in seconds", EXIT_USAGE)
+            settle_timeout = _parse_float_opt(args[idx + 1], "--settle-timeout")
+            idx += 2
+        elif a.startswith("--settle-timeout="):
+            settle_timeout = _parse_float_opt(a.split("=", 1)[1], "--settle-timeout")
+            idx += 1
+        elif a == "--no-ui":
+            no_ui = True
+            idx += 1
+        elif a == "--diff":
+            diff_mode = True
+            idx += 1
+        elif a == "--wait-settle":
+            wait_settle = True
             idx += 1
         elif not a.startswith("-"):
             non_option_args.append(a)
             idx += 1
         else:
-            idx += 1
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unknown swipe option '{a}'",
+                hint="usage: llmadb swipe <up|down|left|right|x1,y1 x2,y2> [--dist F] [--dur MS] [--diff] [--no-ui]",
+                exit_code=EXIT_USAGE,
+            )
 
     if not non_option_args:
         raise LlmadbError(
@@ -308,16 +435,37 @@ def run_swipe(
             exit_code=EXIT_USAGE,
         )
 
-    prev_snapshot = load_snapshot(target_serial)
-
-    if len(non_option_args) >= 2 and "," in non_option_args[0] and "," in non_option_args[1]:
-        p1 = [int(v.strip()) for v in non_option_args[0].split(",")]
-        p2 = [int(v.strip()) for v in non_option_args[1].split(",")]
-        x1, y1, x2, y2 = p1[0], p1[1], p2[0], p2[1]
+    if "," in non_option_args[0]:
+        if len(non_option_args) != 2 or "," not in non_option_args[1]:
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"coordinate swipe requires start and end x,y pairs: {' '.join(non_option_args)}",
+                hint="usage: llmadb swipe x1,y1 x2,y2 [--dur MS]",
+                exit_code=EXIT_USAGE,
+            )
+        x1, y1 = _parse_xy_pair(non_option_args[0])
+        x2, y2 = _parse_xy_pair(non_option_args[1])
+        target_serial = resolve_device(adb, explicit_serial=serial)
+        prev_snapshot = load_snapshot(target_serial)
     else:
+        if len(non_option_args) > 1:
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unexpected extra swipe argument '{non_option_args[1]}'",
+                hint="usage: 'swipe up|down|left|right' or 'swipe x1,y1 x2,y2'",
+                exit_code=EXIT_USAGE,
+            )
         direction = non_option_args[0]
-        width = prev_snapshot.screen_width if prev_snapshot and prev_snapshot.screen_width > 0 else 1080
-        height = prev_snapshot.screen_height if prev_snapshot and prev_snapshot.screen_height > 0 else 1920
+        # Validate direction before touching device
+        compute_swipe_coords(direction, dist, 1080, 1920)
+        target_serial = resolve_device(adb, explicit_serial=serial)
+        prev_snapshot = load_snapshot(target_serial)
+        if prev_snapshot and prev_snapshot.screen_width > 0 and prev_snapshot.screen_height > 0:
+            width, height = prev_snapshot.screen_width, prev_snapshot.screen_height
+        else:
+            _, win_w, win_h, _ = detect_window_state(adb, serial=target_serial)
+            width = win_w if win_w > 0 else 1080
+            height = win_h if win_h > 0 else 1920
         x1, y1, x2, y2 = compute_swipe_coords(direction, dist, width, height)
 
     adb.run(["shell", "input", "swipe", str(x1), str(y1), str(x2), str(y2), str(dur)], serial=target_serial)
@@ -342,30 +490,42 @@ def run_key(
     max_lines: Optional[int] = None,
 ) -> int:
     """Handle 'key' command."""
-    target_serial = resolve_device(adb, explicit_serial=serial)
-
     key_name: Optional[str] = None
-    no_ui = "--no-ui" in args
-    diff_mode = "--diff" in args
-    wait_settle = "--wait-settle" in args
+    no_ui = False
+    diff_mode = False
+    wait_settle = False
     settle_timeout = 2.0
 
     idx = 0
     while idx < len(args):
         a = args[idx]
-        if a in ("--no-ui", "--diff", "--wait-settle"):
+        if a == "--no-ui":
+            no_ui = True
+            idx += 1
+        elif a == "--diff":
+            diff_mode = True
+            idx += 1
+        elif a == "--wait-settle":
+            wait_settle = True
             idx += 1
         elif a == "--settle-timeout":
-            if idx + 1 < len(args):
-                settle_timeout = float(args[idx + 1])
-                idx += 2
-            else:
-                idx += 1
+            if idx + 1 >= len(args):
+                raise LlmadbError(E_USAGE, "option --settle-timeout requires number", "specify timeout in seconds", EXIT_USAGE)
+            settle_timeout = _parse_float_opt(args[idx + 1], "--settle-timeout")
+            idx += 2
+        elif a.startswith("--settle-timeout="):
+            settle_timeout = _parse_float_opt(a.split("=", 1)[1], "--settle-timeout")
+            idx += 1
         elif not key_name and not a.startswith("-"):
             key_name = a
             idx += 1
         else:
-            idx += 1
+            raise LlmadbError(
+                code=E_USAGE,
+                message=f"unknown key option or extra argument '{a}'",
+                hint=f"usage: llmadb key <{'|'.join(sorted(KEY_MAP.keys()))}|CODE> [--diff] [--no-ui]",
+                exit_code=EXIT_USAGE,
+            )
 
     if not key_name:
         raise LlmadbError(
@@ -387,6 +547,7 @@ def run_key(
             exit_code=EXIT_USAGE,
         )
 
+    target_serial = resolve_device(adb, explicit_serial=serial)
     prev_snapshot = load_snapshot(target_serial)
     adb.run(["shell", "input", "keyevent", str(keycode)], serial=target_serial)
 

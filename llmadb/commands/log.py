@@ -1,6 +1,7 @@
 """Handlers for 'log' and 'mark' commands: logcat filtering, PID resolution, and deduplication."""
 
 import re
+import shlex
 import sys
 from typing import List, Optional, Set, Tuple
 
@@ -8,6 +9,7 @@ from llmadb.adb import Adb
 from llmadb.cache import load_mark, save_mark
 from llmadb.device import resolve_device
 from llmadb.errors import E_USAGE, EXIT_USAGE, LlmadbError
+from llmadb.output import emit_lines
 
 # Standard threadtime format:
 # 10-18 02:23:45.123  1234  5678 I ActivityManager: Displayed ...
@@ -19,17 +21,22 @@ LEVEL_ORDER = {"V": 0, "D": 1, "I": 2, "W": 3, "E": 4, "F": 5, "S": 6}
 
 
 def resolve_package_pids(adb: Adb, pkg: str, serial: str) -> Set[str]:
-    """Resolve active PIDs for a package via pidof with ps fallback."""
-    res = adb.run(["shell", f"pidof {pkg} 2>/dev/null"], serial=serial, timeout=5.0)
+    """Resolve active PIDs for a package via pidof with Android 7-17 ps fallback."""
+    q_pkg = shlex.quote(pkg)
+    res = adb.run(["shell", f"pidof {q_pkg} 2>/dev/null"], serial=serial, timeout=5.0)
     pids = {p for p in res.text.strip().split() if p.isdigit()}
     if pids:
         return pids
 
-    # Fallback for older Android builds where pidof may not match all processes
-    ps_res = adb.run(["shell", f"ps | grep {pkg}"], serial=serial, timeout=5.0)
+    # Fallback: toybox ps needs -A on Android 8+; Android 7 ps rejects -A
+    ps_res = adb.run(
+        ["shell", f"(ps -A 2>/dev/null || ps) | grep -F {q_pkg}"],
+        serial=serial,
+        timeout=5.0,
+    )
     for line in ps_res.text.splitlines():
         parts = line.split()
-        # Android ps format: USER PID PPID VSIZE RSS WCHAN PC S NAME
+        # Android ps format: USER PID PPID ... NAME
         if len(parts) >= 2 and parts[-1].startswith(pkg) and parts[1].isdigit():
             pids.add(parts[1])
     return pids
@@ -109,6 +116,13 @@ def run_mark(
     max_lines: Optional[int] = None,
 ) -> int:
     """Handle 'mark': record current device timestamp for subsequent 'log --since-mark'."""
+    if args:
+        raise LlmadbError(
+            code=E_USAGE,
+            message=f"unknown mark option '{args[0]}'",
+            hint="usage: llmadb mark",
+            exit_code=EXIT_USAGE,
+        )
     target_serial = resolve_device(adb, explicit_serial=serial)
     res = adb.run(
         ["shell", 'date +"%m-%d %H:%M:%S.000"'],
@@ -187,6 +201,14 @@ def run_log(
                 exit_code=EXIT_USAGE,
             )
 
+    if tail_count < 0:
+        raise LlmadbError(
+            code=E_USAGE,
+            message=f"invalid line count: {tail_count}",
+            hint="line count must be non-negative integer",
+            exit_code=EXIT_USAGE,
+        )
+
     if level not in LEVEL_ORDER:
         raise LlmadbError(
             code=E_USAGE,
@@ -217,7 +239,7 @@ def run_log(
         log_cmd.extend(["-T", f"'{mark_val}'"])
 
     if level != "V":
-        log_cmd.append(f"*:{level}")
+        log_cmd.append(f"'*:{level}'")
 
     # Try native --pid if single PID resolved; fall back if logcat rejects --pid
     raw_text = ""
@@ -243,13 +265,5 @@ def run_log(
     if tail_count > 0 and len(lines) > tail_count:
         lines = lines[-tail_count:]
 
-    if max_lines is not None and max_lines >= 0 and len(lines) > max_lines:
-        truncated = len(lines) - max_lines
-        for line in lines[:max_lines]:
-            sys.stdout.write(line + "\n")
-        sys.stdout.write(f"[truncated: {truncated} more lines]\n")
-    else:
-        for line in lines:
-            sys.stdout.write(line + "\n")
-    sys.stdout.flush()
+    emit_lines(lines, max_lines=max_lines)
     return 0
