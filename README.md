@@ -314,8 +314,8 @@ All interaction commands wait for the UI to settle after execution and print the
 #### `llmadb tap <target> [--count N] [--interval MS] [--hold [TIME]] [--snap N] [--diff] [--no-ui] [--wait-settle]`
 Tap, multi-tap, or long-press a target element:
 - `llmadb tap 5` (or `llmadb tap @5`): Tap element `#5` from the latest cached UI or OCR snapshot.
-- `llmadb tap --text "Sign in"`: Match element by exact text first, then case-insensitive substring.
-- `llmadb tap --id login_button`: Match element by resource ID (`short_id` or full `pkg:id/name`).
+- `llmadb tap --text "Sign in"`: Match element by exact text first, then case-insensitive substring (automatically refreshes live UI when the cache is missing, dirty after `--no-ui`/`launch`/`open`, or misses a newly opened dialog, unless `--snap N` is specified).
+- `llmadb tap --id login_button`: Match element by resource ID (`short_id` or full `pkg:id/name`), with the same automatic stale-cache refresh as `--text`.
 - `llmadb tap 540,1200`: Tap explicit device pixel coordinates (always device space, never scaled image space).
 - `-n, --count N`: Tap the resolved coordinates `N` times in a single batched shell loop (e.g., `llmadb tap --text "Build number" --count 8` to unlock Developer options).
 - `--interval MS`: Delay in milliseconds between multi-taps when `--count N` is used (default: `100` ms).

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-24
+
+### Added
+- Add dirty-cache tracking (`snap.json` `dirty` flag) for `--no-ui`, `launch`, and `open` actions
+
+### Fixed
+- Fix `llmadb tap --text/--id` and `llmadb slide --text/--id` failing on stale cached snapshots after dialogs open or `--no-ui` actions by auto-refreshing live UI on dirty cache or cache miss (while respecting explicit `--snap N` and preserving OCR snapshots on busy screens)
+
+### Changed
+- Document automatic live-UI fallback for `--text`/`--id` targeting in `README.md`
+- Bump version to `0.2.1`
+
 ## 2026-12-22
 
 ### Added

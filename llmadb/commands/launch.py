@@ -7,6 +7,7 @@ import time
 from typing import List, Optional
 
 from llmadb.adb import Adb
+from llmadb.cache import mark_snapshot_dirty
 from llmadb.commands.current import get_current_state
 from llmadb.commands.info import extract_launcher_from_dumpsys
 from llmadb.device import resolve_device
@@ -174,6 +175,7 @@ def run_launch(
             )
 
     time.sleep(0.3)
+    mark_snapshot_dirty(target_serial)
     state = get_current_state(adb, serial=target_serial)
     emit_lines([state], max_lines=max_lines)
     return 0
@@ -273,6 +275,7 @@ def run_open(
         )
 
     time.sleep(0.3)
+    mark_snapshot_dirty(target_serial)
     state = get_current_state(adb, serial=target_serial)
     emit_lines([state], max_lines=max_lines)
     return 0

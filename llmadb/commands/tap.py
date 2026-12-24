@@ -10,17 +10,20 @@ from llmadb.cache import (
     compute_content_hash,
     get_next_snapshot_id,
     load_snapshot,
+    mark_snapshot_dirty,
     save_snapshot,
 )
 from llmadb.commands.ui import (
     detect_active_toasts,
     dump_hierarchy_bytes,
     enrich_snapshot_with_window_state,
+    get_ui_snapshot,
 )
 from llmadb.device import resolve_device
 from llmadb.errors import (
     E_AMBIGUOUS,
     E_NOT_FOUND,
+    E_SECURE_OR_EMPTY,
     E_USAGE,
     EXIT_NOT_FOUND,
     EXIT_USAGE,
@@ -367,6 +370,29 @@ def _has_positional_after(args: List[str], start_idx: int) -> bool:
     return False
 
 
+def _refresh_snapshot_for_query(
+    adb: Adb,
+    serial: str,
+    prev_snapshot: Optional[Snapshot],
+) -> Optional[Snapshot]:
+    """Fetch a fresh live UI snapshot without clobbering cached OCR elements on busy screens."""
+    try:
+        refreshed = get_ui_snapshot(adb, serial=serial)
+    except LlmadbError as err:
+        if err.code == E_SECURE_OR_EMPTY:
+            return None
+        raise
+    if (
+        not refreshed.elements
+        and prev_snapshot is not None
+        and any(el.node_type == "ocr" for el in prev_snapshot.elements)
+    ):
+        # Restore cached OCR snapshot so busy/animating screen doesn't lose OCR targets
+        save_snapshot(serial, prev_snapshot)
+        return None
+    return refreshed
+
+
 def run_tap(
     args: List[str],
     adb: Adb,
@@ -505,13 +531,43 @@ def run_tap(
 
     target_serial = resolve_device(adb, explicit_serial=serial)
     latest_snapshot = load_snapshot(target_serial)
-    cx, cy, desc = resolve_tap_target(
-        target_arg=target_arg,
-        text_query=text_query,
-        id_query=id_query,
-        snapshot=latest_snapshot,
-        expected_snap_id=expected_snap_id,
-    )
+
+    # For --text / --id without explicit --snap guard:
+    # 1. If cache is missing or marked dirty (e.g., after --no-ui or launch/open), refresh live UI first.
+    # 2. If cached lookup misses with E_NOT_FOUND (e.g., async dialog appeared), refresh once and retry.
+    is_semantic_query = bool(text_query or id_query) and expected_snap_id is None
+    refreshed_live = False
+
+    if is_semantic_query and (latest_snapshot is None or latest_snapshot.dirty):
+        fresh = _refresh_snapshot_for_query(adb, target_serial, latest_snapshot)
+        if fresh is not None:
+            latest_snapshot = fresh
+        refreshed_live = True
+
+    try:
+        cx, cy, desc = resolve_tap_target(
+            target_arg=target_arg,
+            text_query=text_query,
+            id_query=id_query,
+            snapshot=latest_snapshot,
+            expected_snap_id=expected_snap_id,
+        )
+    except LlmadbError as err:
+        if is_semantic_query and not refreshed_live and err.code == E_NOT_FOUND:
+            fresh = _refresh_snapshot_for_query(adb, target_serial, latest_snapshot)
+            if fresh is not None:
+                latest_snapshot = fresh
+                cx, cy, desc = resolve_tap_target(
+                    target_arg=target_arg,
+                    text_query=text_query,
+                    id_query=id_query,
+                    snapshot=latest_snapshot,
+                    expected_snap_id=expected_snap_id,
+                )
+            else:
+                raise
+        else:
+            raise
 
     if hold_ms is not None:
         cmd_timeout = max(5.0, hold_ms / 1000.0 + 5.0)
@@ -534,6 +590,7 @@ def run_tap(
         adb.run(["shell", "input", "tap", str(cx), str(cy)], serial=target_serial, timeout=5.0)
 
     if no_ui:
+        mark_snapshot_dirty(target_serial)
         if hold_ms is not None:
             suffix = f" (hold {hold_ms}ms)"
         elif count > 1:

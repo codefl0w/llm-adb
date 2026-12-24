@@ -212,3 +212,120 @@ def test_run_tap_multi_count_and_interval(monkeypatch, capsys):
         run_tap(["1", "--hold", "--count", "3"], MockTapAdb())
     assert exc.value.code == E_USAGE
 
+
+def test_run_tap_text_auto_refreshes_on_dialog_miss_and_dirty_cache(monkeypatch, capsys):
+    from llmadb.cache import load_snapshot, mark_snapshot_dirty, save_snapshot
+
+    monkeypatch.setattr("llmadb.commands.tap.resolve_device", lambda adb, explicit_serial=None: "emu1")
+
+    pre_dialog_snap = Snapshot(
+        id=10,
+        screen_width=1080,
+        screen_height=2400,
+        app_package="com.example",
+        rotation=0,
+        elements=[
+            Element(idx=1, node_type="button", label="Open Dialog", resource_id="", short_id="", bounds=(100, 300, 400, 400), center=(250, 350)),
+            Element(idx=2, node_type="button", label="OK", resource_id="", short_id="", bounds=(100, 500, 300, 600), center=(200, 550)),
+        ],
+    )
+    dialog_snap = Snapshot(
+        id=11,
+        screen_width=1080,
+        screen_height=2400,
+        app_package="com.example",
+        rotation=0,
+        elements=[
+            Element(idx=1, node_type="button", label="Confirm", resource_id="", short_id="", bounds=(600, 1300, 900, 1400), center=(750, 1350)),
+            Element(idx=2, node_type="button", label="OK", resource_id="", short_id="", bounds=(600, 1500, 900, 1600), center=(750, 1550)),
+        ],
+    )
+
+    # Case 1: Clean cached snap misses "Confirm" (async dialog opened) -> refreshes live UI once and taps dialog
+    refresh_calls = []
+    monkeypatch.setattr("llmadb.commands.tap.load_snapshot", lambda serial: pre_dialog_snap)
+    monkeypatch.setattr(
+        "llmadb.commands.tap.get_ui_snapshot",
+        lambda adb, serial=None: (refresh_calls.append(serial), dialog_snap)[1],
+    )
+    monkeypatch.setattr("llmadb.commands.tap.mark_snapshot_dirty", lambda serial: None)
+
+    adb = MockTapAdb()
+    assert run_tap(["--text", "Confirm", "--no-ui"], adb) == 0
+    assert len(refresh_calls) == 1
+    assert adb.commands[-1] == ["shell", "input", "tap", "750", "1350"]
+
+    # Case 2: Dirty cached snap (after --no-ui) has stale "OK" at @200,550 -> refreshes first and taps dialog "OK" at @750,1550
+    dirty_snap = Snapshot(
+        id=10,
+        screen_width=1080,
+        screen_height=2400,
+        app_package="com.example",
+        rotation=0,
+        elements=list(pre_dialog_snap.elements),
+        dirty=True,
+    )
+    refresh_calls.clear()
+    monkeypatch.setattr("llmadb.commands.tap.load_snapshot", lambda serial: dirty_snap)
+    adb = MockTapAdb()
+    assert run_tap(["--text", "OK", "--no-ui"], adb) == 0
+    assert len(refresh_calls) == 1
+    assert adb.commands[-1] == ["shell", "input", "tap", "750", "1550"]
+
+    # Case 3: No cached snapshot at all -> refreshes live UI and taps
+    refresh_calls.clear()
+    monkeypatch.setattr("llmadb.commands.tap.load_snapshot", lambda serial: None)
+    adb = MockTapAdb()
+    assert run_tap(["--text", "Confirm", "--no-ui"], adb) == 0
+    assert len(refresh_calls) == 1
+    assert adb.commands[-1] == ["shell", "input", "tap", "750", "1350"]
+
+    # Case 4: Explicit --snap guard MUST NOT auto-refresh
+    refresh_calls.clear()
+    monkeypatch.setattr("llmadb.commands.tap.load_snapshot", lambda serial: dirty_snap)
+    with pytest.raises(LlmadbError) as exc:
+        run_tap(["--text", "Confirm", "--snap", "10", "--no-ui"], MockTapAdb())
+    assert exc.value.code == E_NOT_FOUND
+    assert len(refresh_calls) == 0
+
+    # Case 5: Numeric index tap MUST NOT auto-refresh even when dirty
+    refresh_calls.clear()
+    adb = MockTapAdb()
+    assert run_tap(["2", "--no-ui"], adb) == 0
+    assert len(refresh_calls) == 0
+    assert adb.commands[-1] == ["shell", "input", "tap", "200", "550"]
+
+
+def test_dirty_flag_persistence_and_ocr_preservation(tmp_path, monkeypatch):
+    from llmadb.cache import load_snapshot, mark_snapshot_dirty, save_snapshot
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr("llmadb.commands.tap.resolve_device", lambda adb, explicit_serial=None: "emu1")
+
+    ocr_snap = Snapshot(
+        id=20,
+        screen_width=1080,
+        screen_height=2400,
+        app_package="com.game",
+        rotation=0,
+        elements=[
+            Element(idx=1, node_type="ocr", label="Play", resource_id="", short_id="", bounds=(400, 1000, 680, 1100), center=(540, 1050)),
+        ],
+    )
+    save_snapshot("emu1", ocr_snap)
+    assert load_snapshot("emu1").dirty is False
+
+    mark_snapshot_dirty("emu1")
+    assert load_snapshot("emu1").dirty is True
+
+    # If live refresh returns empty busy snapshot, cached OCR elements must be preserved
+    empty_busy = Snapshot(id=21, screen_width=1080, screen_height=2400, app_package="com.game", rotation=0, elements=[])
+    monkeypatch.setattr("llmadb.commands.tap.get_ui_snapshot", lambda adb, serial=None: empty_busy)
+
+    adb = MockTapAdb()
+    assert run_tap(["--text", "Play", "--no-ui"], adb) == 0
+    assert adb.commands[-1] == ["shell", "input", "tap", "540", "1050"]
+    restored = load_snapshot("emu1")
+    assert restored is not None and len(restored.elements) == 1 and restored.elements[0].label == "Play"
+

@@ -7,6 +7,7 @@ from typing import List, Optional, Tuple
 from llmadb.adb import Adb
 from llmadb.cache import load_snapshot
 from llmadb.commands.input import post_action_output
+from llmadb.commands.tap import _refresh_snapshot_for_query
 from llmadb.device import resolve_device
 from llmadb.errors import (
     E_AMBIGUOUS,
@@ -356,13 +357,40 @@ def run_slide(
 
     target_serial = resolve_device(adb, explicit_serial=serial)
     prev_snapshot = load_snapshot(target_serial)
-    el = resolve_slide_element(
-        target_arg=target_arg,
-        text_query=text_query,
-        id_query=id_query,
-        snapshot=prev_snapshot,
-        expected_snap_id=expected_snap_id,
-    )
+
+    is_semantic_query = bool(text_query or id_query) and expected_snap_id is None
+    refreshed_live = False
+
+    if is_semantic_query and (prev_snapshot is None or prev_snapshot.dirty):
+        fresh = _refresh_snapshot_for_query(adb, target_serial, prev_snapshot)
+        if fresh is not None:
+            prev_snapshot = fresh
+        refreshed_live = True
+
+    try:
+        el = resolve_slide_element(
+            target_arg=target_arg,
+            text_query=text_query,
+            id_query=id_query,
+            snapshot=prev_snapshot,
+            expected_snap_id=expected_snap_id,
+        )
+    except LlmadbError as err:
+        if is_semantic_query and not refreshed_live and err.code == E_NOT_FOUND:
+            fresh = _refresh_snapshot_for_query(adb, target_serial, prev_snapshot)
+            if fresh is not None:
+                prev_snapshot = fresh
+                el = resolve_slide_element(
+                    target_arg=target_arg,
+                    text_query=text_query,
+                    id_query=id_query,
+                    snapshot=prev_snapshot,
+                    expected_snap_id=expected_snap_id,
+                )
+            else:
+                raise
+        else:
+            raise
 
     sx, sy, tx, ty = compute_slide_coords(el, pct, snapshot=prev_snapshot)
     if abs(tx - sx) <= 2 and abs(ty - sy) <= 2:

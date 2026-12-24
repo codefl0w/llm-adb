@@ -4,7 +4,7 @@ import sys
 from typing import List, Optional, Tuple
 
 from llmadb.adb import Adb
-from llmadb.cache import load_snapshot
+from llmadb.cache import load_snapshot, mark_snapshot_dirty
 from llmadb.commands.clipboard import paste_text
 from llmadb.commands.tap import settle_ui
 from llmadb.commands.ui import detect_window_state
@@ -63,6 +63,7 @@ def post_action_output(
 ) -> int:
     """Handle standard post-action settling and output."""
     if no_ui:
+        mark_snapshot_dirty(serial)
         if action_desc:
             sys.stdout.write(f"ok {action_desc}\n")
             sys.stdout.flush()

@@ -63,6 +63,7 @@ class Snapshot:
     elements: List[Element]
     raw_xml: bytes = b""
     warnings: List[str] = field(default_factory=list)
+    dirty: bool = False
 
     def format_header(self) -> str:
         return f"screen {self.screen_width}x{self.screen_height} app={self.app_package} rot={self.rotation} snap={self.id}"

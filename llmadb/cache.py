@@ -79,6 +79,7 @@ def save_snapshot(serial: str, snapshot: Snapshot) -> None:
         "rotation": snapshot.rotation,
         "content_hash": compute_content_hash(snapshot.raw_xml),
         "warnings": list(snapshot.warnings),
+        "dirty": bool(snapshot.dirty),
         "elements": [
             {
                 "idx": el.idx,
@@ -137,9 +138,24 @@ def load_snapshot(serial: str) -> Optional[Snapshot]:
             elements=elements,
             raw_xml=b"",
             warnings=data.get("warnings", []),
+            dirty=bool(data.get("dirty", False)),
         )
     except Exception:
         return None
+
+
+def mark_snapshot_dirty(serial: str) -> None:
+    """Mark cached snap.json as dirty after a mutating --no-ui/launch/open action."""
+    snap_file = _device_cache_path(serial) / "snap.json"
+    if not snap_file.exists():
+        return
+    try:
+        data = json.loads(snap_file.read_text(encoding="utf-8"))
+        if not data.get("dirty", False):
+            data["dirty"] = True
+            snap_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 
 
 def invalidate_snapshot(serial: str) -> None:
