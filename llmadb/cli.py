@@ -31,6 +31,7 @@ from llmadb.errors import (
     EXIT_USAGE,
     LlmadbError,
 )
+from llmadb.output import is_broken_pipe_error, silence_broken_stdout
 
 # Server-level adb commands that never take a device serial (-s)
 SERVER_COMMANDS = {
@@ -83,7 +84,7 @@ Commands:
 - hardware [--json]: System/display/memory specs.
 - status [--json]: Device battery, Wi-Fi, cellular, bluetooth, NFC, and airplane mode status.
 - ui [--full] [--bounds] [--compressed] [--raw]: Reduced accessibility hierarchy with indexed elements and overlay/toast/webview warnings.
-- screen [-o PATH] [--ocr] [--grid N] [--no-grid] [--max-edge 960] [--element N] [--region x1,y1,x2,y2] [--raw] [--no-ui]: Annotated screenshot with 100px device coordinate grid by default; --ocr extracts text coordinates (env: LLMADB_SCREENSHOT_OUTDIR).
+- screen [-o PATH] [--ocr] [--grid N] [--no-grid] [--max-edge 960|--native] [--element N] [--region x1,y1,x2,y2] [--raw] [--no-ui]: Annotated screenshot with 100px device coordinate grid by default; --native (--max-edge 0) keeps full native resolution; --ocr extracts text coordinates (env: LLMADB_SCREENSHOT_OUTDIR).
 - tap <idx|--text X|--id Y|x,y> [--count N] [--interval MS] [--hold [MS]] [--snap N] [--diff] [--no-ui] [--wait-settle]: Tap, multi-tap, or long-press target; dumps settled UI (including active toasts).
 - type "<text>" [--clear] [--enter] [--paste] [--diff] [--no-ui]: Type text (auto-pastes Unicode/multiline via clipboard, or force via --paste).
 - swipe <up|down|left|right|x1,y1 x2,y2> [--dist F] [--dur MS] [--diff] [--no-ui]: Swipe gesture.
@@ -157,7 +158,7 @@ COMMAND_HELP = {
     "unlock": "Usage: llmadb unlock [PIN] [--stay-awake [on|off|usb|ac|wireless|dock]]\nWake display, dismiss keyguard (swipe or PIN entry), and report unlocked state.",
     "clear-cache": "Usage: llmadb clear-cache [--all]\nClear cached screenshots (pass --all to also remove snap.json and log marks; respects -s / LLMADB_SERIAL).",
     "ui": "Usage: llmadb ui [--full] [--bounds] [--compressed] [--raw]\nDump reduced accessibility hierarchy with indexed elements and overlay/webview/canvas warnings.",
-    "screen": "Usage: llmadb screen [-o PATH] [--ocr] [--grid N] [--no-grid] [--max-edge 960] [--element N] [--region x1,y1,x2,y2] [--raw] [--no-ui]\nCapture annotated screenshot, coordinate grid, or OCR text coordinates (env: LLMADB_SCREENSHOT_OUTDIR).",
+    "screen": "Usage: llmadb screen [-o PATH] [--ocr] [--grid N] [--no-grid] [--max-edge 960|--native] [--element N] [--region x1,y1,x2,y2] [--raw] [--no-ui]\nCapture annotated screenshot, coordinate grid, or OCR text coordinates (--native or --max-edge 0 preserves full native resolution; env: LLMADB_SCREENSHOT_OUTDIR).",
     "tap": "Usage: llmadb tap <idx|--text X|--id Y|x,y> [--count N] [--interval MS] [--hold [MS]] [--snap N] [--diff] [--no-ui] [--wait-settle] [--settle-timeout S]\nTap, multi-tap, or long-press target and print settled UI.",
     "type": "Usage: llmadb type \"<text>\" [--clear] [--enter] [--paste] [--diff] [--no-ui] [--wait-settle] [--settle-timeout S]\nType text into focused input field (auto-pastes Unicode/multiline via clipboard, or pass --paste; use -- before text starting with '-').",
     "swipe": "Usage: llmadb swipe <up|down|left|right|x1,y1 x2,y2> [--dist F] [--dur MS] [--diff] [--no-ui] [--wait-settle] [--settle-timeout S]\nPerform directional or coordinate swipe gesture and print settled UI.",
@@ -475,6 +476,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         return err.exit_code
     except KeyboardInterrupt:
         return 130
+    except OSError as exc:
+        if is_broken_pipe_error(exc):
+            silence_broken_stdout()
+            return 0
+        sys.stderr.write(f"error: E_GENERIC {exc} | hint: unexpected error, report bug\n")
+        sys.stderr.flush()
+        return 1
     except Exception as exc:
         sys.stderr.write(f"error: E_GENERIC {exc} | hint: unexpected error, report bug\n")
         sys.stderr.flush()

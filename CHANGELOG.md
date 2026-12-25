@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-25
+
+### Added
+- Add `--native` flag (alias for `--max-edge 0`) in `llmadb screen` to preserve full native device resolution without downscaling
+
+### Fixed
+- Fix `llmadb ui --raw` appending trailing `UI hierchary dumped to: /dev/tty` after `</hierarchy>`, ensuring stdout is valid parseable XML
+- Fix broken-pipe (`EPIPE` / Windows closed pipe) exiting with code `1` when piping `llmadb` output to `head` or `Select-Object -First N` (now exits cleanly with code `0`)
+
+### Changed
+- Document `--native`, `--max-edge 0`, and valid XML `--raw` output in `README.md` and CLI help
+- Bump version to `0.2.2`
+
 ## 2026-12-24
 
 ### Added

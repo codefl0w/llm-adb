@@ -321,3 +321,89 @@ def test_log_resolve_package_pids_quotes_and_uses_ps_a_fallback():
     pids = resolve_package_pids(PsFallbackAdb(), "com.example.app", serial="emu1")
     assert pids == {"4567"}
     assert "ps -A 2>/dev/null || ps" in cmds[1][1]
+
+
+def test_ui_raw_trims_trailing_uiautomator_noise_to_valid_xml(monkeypatch, capsys):
+    import xml.etree.ElementTree as ET
+    from llmadb.commands.ui import clean_raw_hierarchy_xml
+
+    dirty = (
+        b"warning: something\n"
+        b"<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>"
+        b'<hierarchy rotation="0"><node text="OK" bounds="[0,0][100,100]" /></hierarchy>'
+        b"UI hierchary dumped to: /dev/tty\n"
+    )
+    cleaned = clean_raw_hierarchy_xml(dirty)
+    assert cleaned.startswith("<?xml")
+    assert cleaned.endswith("</hierarchy>")
+    assert "UI hierchary" not in cleaned
+    root = ET.fromstring(cleaned)
+    assert root.tag == "hierarchy"
+
+    # Non-XML error output is preserved untouched for debugging
+    assert clean_raw_hierarchy_xml(b"ERROR: could not get idle state.\n") == "ERROR: could not get idle state."
+
+    monkeypatch.setattr("llmadb.commands.ui.resolve_device", lambda adb, explicit_serial=None: "emu1")
+    monkeypatch.setattr("llmadb.commands.ui.dump_hierarchy_bytes", lambda adb, serial=None, compressed=False: dirty)
+
+    class DummyAdb:
+        pass
+
+    assert run_ui(["--raw"], DummyAdb()) == 0
+    out = capsys.readouterr().out.strip()
+    assert ET.fromstring(out).tag == "hierarchy"
+
+
+def test_broken_pipe_exits_cleanly_zero(monkeypatch):
+    import errno
+    import sys
+    from llmadb.output import emit_lines, is_broken_pipe_error
+
+    assert is_broken_pipe_error(BrokenPipeError(errno.EPIPE, "Broken pipe")) is True
+    assert is_broken_pipe_error(OSError(errno.EPIPE, "Broken pipe")) is True
+    assert is_broken_pipe_error(OSError(errno.ENOENT, "No such file")) is False
+
+    class BrokenStdout:
+        def write(self, _):
+            raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(sys, "stdout", BrokenStdout())
+    # emit_lines swallows EPIPE without raising
+    emit_lines(["line1", "line2"])
+    # main() returns 0 cleanly on BrokenPipeError
+    assert main(["--help-llm"]) == 0
+
+
+def test_screen_native_and_max_edge_zero_preserve_full_resolution(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr("llmadb.commands.screen.resolve_device", lambda adb, explicit_serial=None: "emu1")
+
+    buf = io.BytesIO()
+    Image.new("RGB", (1080, 2400), color=(30, 60, 90)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    class MockAdb:
+        def run(self, args, **kwargs):
+            return AdbResult(stdout=png_bytes, stderr=b"", code=0)
+
+    out_native = tmp_path / "native.png"
+    assert run_screen(["--raw", "--no-ui", "--native", "-o", str(out_native)], MockAdb()) == 0
+    line = capsys.readouterr().out
+    assert "size=1080x2400" in line and "scale=1.0" in line
+    with Image.open(out_native) as im:
+        assert im.size == (1080, 2400)
+
+    out_zero = tmp_path / "zero.png"
+    assert run_screen(["--raw", "--no-ui", "--max-edge", "0", "-o", str(out_zero)], MockAdb()) == 0
+    with Image.open(out_zero) as im:
+        assert im.size == (1080, 2400)
+
+    # Conflicting --native + positive --max-edge raises E_USAGE
+    with pytest.raises(LlmadbError) as exc:
+        run_screen(["--native", "--max-edge", "960"], MockAdb())
+    assert exc.value.code == E_USAGE
+    assert exc.value.exit_code == EXIT_USAGE

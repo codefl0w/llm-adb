@@ -70,6 +70,8 @@ def run_screen(
     raw_mode = "--raw" in args
     no_grid = "--no-grid" in args
     ocr_mode = "--ocr" in args
+    native_mode = False
+    explicit_max_edge = False
     max_edge = 960
     grid_interval: Optional[int] = None
     region: Optional[Tuple[int, int, int, int]] = None
@@ -99,12 +101,17 @@ def run_screen(
                 max_edge = int(args[idx + 1])
             except ValueError:
                 raise LlmadbError(E_USAGE, f"invalid max-edge: {args[idx + 1]}", "specify max edge as integer", EXIT_USAGE)
+            explicit_max_edge = True
             idx += 2
         elif a.startswith("--max-edge="):
             try:
                 max_edge = int(a.split("=", 1)[1])
             except ValueError:
                 raise LlmadbError(E_USAGE, f"invalid max-edge: {a}", "specify max edge as integer", EXIT_USAGE)
+            explicit_max_edge = True
+            idx += 1
+        elif a == "--native":
+            native_mode = True
             idx += 1
         elif a == "--grid":
             if idx + 1 >= len(args):
@@ -161,12 +168,21 @@ def run_screen(
             raise LlmadbError(
                 code=E_USAGE,
                 message=f"unknown screen option '{a}'",
-                hint="usage: llmadb screen [-o PATH] [--ocr] [--grid N] [--no-grid] [--max-edge 960] [--element N] [--region x1,y1,x2,y2] [--raw] [--no-ui]",
+                hint="usage: llmadb screen [-o PATH] [--ocr] [--grid N] [--no-grid] [--max-edge 960|--native] [--element N] [--region x1,y1,x2,y2] [--raw] [--no-ui]",
                 exit_code=EXIT_USAGE,
             )
 
     if max_edge < 0:
         raise LlmadbError(E_USAGE, f"invalid max-edge: {max_edge}", "max-edge must be non-negative (0 disables downscaling)", EXIT_USAGE)
+    if native_mode:
+        if explicit_max_edge and max_edge > 0:
+            raise LlmadbError(
+                E_USAGE,
+                "cannot combine --native with positive --max-edge",
+                "use --native (or --max-edge 0) for full native resolution, or --max-edge N to downscale",
+                EXIT_USAGE,
+            )
+        max_edge = 0
     if grid_interval is not None and grid_interval <= 0:
         raise LlmadbError(E_USAGE, f"invalid grid interval: {grid_interval}", "grid interval must be a positive integer", EXIT_USAGE)
     if element_idx is not None and element_idx <= 0:

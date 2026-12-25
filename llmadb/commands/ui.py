@@ -179,6 +179,24 @@ def get_ui_snapshot(
     return snapshot
 
 
+def clean_raw_hierarchy_xml(raw_bytes: bytes) -> str:
+    """Return valid XML trimmed to the <hierarchy> document without trailing uiautomator noise."""
+    text = raw_bytes.decode("utf-8", errors="replace")
+    close_tag = "</hierarchy>"
+    end_idx = text.find(close_tag)
+    if end_idx == -1:
+        return text.strip()
+
+    xml_text = text[: end_idx + len(close_tag)]
+    xml_decl_idx = xml_text.find("<?xml")
+    if xml_decl_idx != -1:
+        return xml_text[xml_decl_idx:].strip()
+    open_idx = xml_text.find("<hierarchy")
+    if open_idx != -1:
+        return xml_text[open_idx:].strip()
+    return xml_text.strip()
+
+
 def run_ui(
     args: List[str],
     adb: Adb,
@@ -212,8 +230,7 @@ def run_ui(
 
     if raw_mode:
         raw_bytes = dump_hierarchy_bytes(adb, serial=target_serial, compressed=compressed)
-        sys.stdout.write(raw_bytes.decode("utf-8", errors="replace") + "\n")
-        sys.stdout.flush()
+        emit_text(clean_raw_hierarchy_xml(raw_bytes), max_lines=max_lines)
         return 0
 
     snapshot = get_ui_snapshot(

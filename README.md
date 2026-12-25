@@ -276,7 +276,7 @@ screen 1080x2400 app=com.android.settings rot=0 snap=4
 - `--full`: Do not truncate long element labels at 120 characters.
 - `--bounds`: Display full `[x1,y1][x2,y2]` bounding boxes instead of `@cx,cy` centers.
 - `--compressed`: Pass `--compressed` to `uiautomator dump`.
-- `--raw`: Output raw unparsed XML for debugging.
+- `--raw`: Output clean raw XML (trimmed to `<hierarchy>...</hierarchy>` without trailing `uiautomator` status text) for direct XML parsing or debugging.
 
 #### `llmadb screen [options]`
 Capture a downscaled screenshot with a **100px device-coordinate grid** by default:
@@ -284,7 +284,8 @@ Capture a downscaled screenshot with a **100px device-coordinate grid** by defau
 - `--ocr`: Run optical character recognition (requires `pip install "llm-adb[ocr]"`), deduplicate against existing UI elements, merge detected text into the cached snapshot (`snap.json`), and print `idx ocr "label" @cx,cy` lines in device coordinates so `llmadb tap <idx>` and `llmadb tap --text "..."` work on WebViews, Canvas views, and busy/animating screens.
 - `--grid N`: Draw device-pixel coordinate grid every `N` pixels (default: `100`).
 - `--no-grid`: Disable grid overlay and draw numbered element bounding boxes from the UI tree instead.
-- `--max-edge N`: Maximum long-edge resolution in pixels (default: `960`).
+- `--max-edge N`: Maximum long-edge resolution in pixels (default: `960`; pass `0` to disable downscaling).
+- `--native`: Keep full native device resolution without downscaling (alias for `--max-edge 0`, useful with `--raw` for pixel-exact template extraction).
 - `--element N`: Crop around element index `N` from the latest snapshot.
 - `--region x1,y1,x2,y2`: Crop a specific device-coordinate rectangle (when combined with `--ocr`, detected coordinates are automatically mapped back to full-device screen coordinates).
 - `--raw`: Save downscaled screenshot without any annotations or UI dump.
